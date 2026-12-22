@@ -858,7 +858,7 @@ impl App {
         cv.text(&self.labels.rescan_label, 348.0, BOTTOM_Y, Align::Center, false, 9.0, true, PINK_DEEP);
         cv.text(
             "配置自动保存 · 手动名单 games.txt · 日志 auto_brightness.log",
-            210.0,
+            226.0,
             FOOTER_Y,
             Align::Center,
             false,
