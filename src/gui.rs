@@ -1696,7 +1696,7 @@ pub fn run(minimized: bool) {
         tray_icons,
     ));
     let app_ptr: *mut App = &mut *app;
-    let title = wide("花花自动亮度宝贝");
+    let title = wide(&format!("花花自动亮度宝贝 v{}", env!("CARGO_PKG_VERSION")));
     let hwnd = unsafe {
         CreateWindowExW(
             0,

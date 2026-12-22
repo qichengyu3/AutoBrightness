@@ -8,10 +8,11 @@
 
 | 版本 | 日期 | 说明 |
 |---|---|---|
-| **v1.1.0**（最新） | 2026-12-22 | 熊猫主题界面：软件更名「花花自动亮度宝贝」；窗口背景改用坐姿抱竹熊猫照片（淡粉半透明遮罩 + 上下渐变，文字清晰）；左下角熊猫头像圆贴纸、顶部两枚爪印、右侧小竹子与爱心；「平时」改用 🐼 emoji；卡片半透明白、页脚避让。下载：[v1.1.0 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.0) |
+| **v1.1.1**（最新） | 2026-12-22 | 窗口标题栏显示版本号：`花花自动亮度宝贝 v1.1.1`（读取 `Cargo.toml` 的 `version`）。其余同 v1.1.0。下载：[v1.1.1 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.1) |
+| v1.1.0 | 2026-12-22 | 熊猫主题界面：软件更名「花花自动亮度宝贝」；窗口背景改用坐姿抱竹熊猫照片（淡粉半透明遮罩 + 上下渐变，文字清晰）；左下角熊猫头像圆贴纸、顶部两枚爪印、右侧小竹子与爱心；「平时」改用 🐼 emoji；卡片半透明白、页脚避让。下载：[v1.1.0 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.0) |
 | v1.0.0 | 2026-12-22 | 首个开源版本（Apache-2.0）：Rust 原生单 exe；游戏/平时自动调光 + 渐变 + 回读校验；Steam 扫描 + `games.txt` + `exclude.txt` 自助排除 + 全屏开关；前台切换即时响应；三态托盘图标 + tooltip + 滚轮调亮度；计划任务开机自启；记住窗口位置；高 DPI 适配。下载：[v1.0.0 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.0.0) |
 
-> 每个版本的详细变更见 [CHANGELOG.md](CHANGELOG.md)；当前源码版本号由 `Cargo.toml` 的 `version` 管理（当前 `1.1.0`）。
+> 每个版本的详细变更见 [CHANGELOG.md](CHANGELOG.md)；当前源码版本号由 `Cargo.toml` 的 `version` 管理（当前 `1.1.1`，窗口标题栏同步显示）。
 
 ## 功能
 
