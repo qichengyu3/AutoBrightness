@@ -22,6 +22,7 @@ type GpPath = c_void;
 type GpFont = c_void;
 type GpFontFamily = c_void;
 type GpStringFormat = c_void;
+type GpImage = c_void;
 
 #[repr(C)]
 struct GdiplusStartupInput {
@@ -102,6 +103,17 @@ extern "system" {
         fmt: *const GpStringFormat,
         brush: *const GpBrush,
     ) -> i32;
+    fn GdipCreateBitmapFromScan0(
+        width: i32,
+        height: i32,
+        stride: i32,
+        format: i32,
+        scan0: *const u8,
+        bitmap: *mut *mut GpImage,
+    ) -> i32;
+    fn GdipDisposeImage(image: *mut GpImage) -> i32;
+    fn GdipDrawImageRectI(g: *mut GpGraphics, image: *mut GpImage, x: i32, y: i32, width: i32, height: i32) -> i32;
+    fn GdipSetInterpolationMode(g: *mut GpGraphics, mode: i32) -> i32;
 }
 
 // ------------------------- 配色 -------------------------
@@ -117,7 +129,6 @@ const FAINT: u32 = 0xFFD4B3C2;
 const TOGGLE_ON: u32 = 0xFFFF9DBB;
 const TOGGLE_OFF: u32 = 0xFFEADFE5;
 const BTN_LINE: u32 = 0xFFFFB9CE;
-const HEART1: u32 = 0xFFFFD9E5;
 const HEART2: u32 = 0xFFFFE1EB;
 const WHITE: u32 = 0xFFFFFFFF;
 const BLACK: u32 = 0xFF000000;
@@ -334,6 +345,53 @@ impl<'a> Canvas<'a> {
             GdipCreateSolidFill(color, &mut b);
             GdipFillEllipse(self.g, b, self.px(cx - r), self.px(cy - r), self.px(2.0 * r), self.px(2.0 * r));
             GdipDeleteBrush(b);
+        }
+    }
+
+    /// 椭圆填充（rx/ry 可不等）
+    fn fill_oval(&self, cx: f64, cy: f64, rx: f64, ry: f64, color: u32) {
+        unsafe {
+            let mut b: *mut GpBrush = null_mut();
+            GdipCreateSolidFill(color, &mut b);
+            GdipFillEllipse(self.g, b, self.px(cx - rx), self.px(cy - ry), self.px(2.0 * rx), self.px(2.0 * ry));
+            GdipDeleteBrush(b);
+        }
+    }
+
+    /// 旋转椭圆（用多边形近似，用于熊猫黑眼圈/爪印/竹叶）
+    fn fill_rot_ellipse(&self, cx: f64, cy: f64, rx: f64, ry: f64, angle_deg: f64, color: u32) {
+        let a = angle_deg.to_radians();
+        let (sa, ca) = (a.sin(), a.cos());
+        let mut pts = Vec::with_capacity(24);
+        for i in 0..24 {
+            let t = 2.0 * std::f64::consts::PI * i as f64 / 24.0;
+            let x = rx * t.cos();
+            let y = ry * t.sin();
+            pts.push((cx + x * ca - y * sa, cy + x * sa + y * ca));
+        }
+        self.fill_poly(&pts, color);
+    }
+
+    /// 绘制内嵌的 RGBA 图像（BGRA 像素，带透明），x/y/size 为逻辑坐标
+    fn photo(&self, bytes: &[u8], src_size: i32, x: f64, y: f64, size: f64) {
+        unsafe {
+            let mut img: *mut GpImage = null_mut();
+            // PixelFormat32bppARGB = 0x0026200A
+            if GdipCreateBitmapFromScan0(src_size, src_size, src_size * 4, 0x0026200A, bytes.as_ptr(), &mut img) != 0
+                || img.is_null()
+            {
+                return;
+            }
+            GdipSetInterpolationMode(self.g, 7); // HighQualityBicubic
+            GdipDrawImageRectI(
+                self.g,
+                img,
+                self.px(x).round() as i32,
+                self.px(y).round() as i32,
+                self.px(size).round() as i32,
+                self.px(size).round() as i32,
+            );
+            GdipDisposeImage(img);
         }
     }
 
@@ -600,7 +658,7 @@ impl App {
         } else if in_game {
             (format!("游戏中 · {}", cur_s), "🎮".to_string())
         } else {
-            (format!("平时 · {}", cur_s), "🌙".to_string())
+            (format!("平时 · {}", cur_s), "🐼".to_string())
         };
 
         let mut sub = format!("当前亮度 {}", cur_s);
@@ -716,11 +774,14 @@ impl App {
     fn paint(&self, cv: &Canvas) {
         cv.fill_rect(0.0, 0.0, WIN_W, WIN_H, BG);
 
-        // 背景小爱心装饰
-        cv.heart(58.0, 34.0, 0.42, HEART1);
-        cv.heart(362.0, 30.0, 0.50, HEART2);
-        cv.heart(84.0, 62.0, 0.26, HEART2);
-        cv.heart(340.0, 58.0, 0.30, HEART1);
+        // 背景装饰：左上熊猫照片圆贴纸 + 粉色爪印，右侧爱心 + 小竹子
+        let (pcx, pcy, pr) = (58.0, 44.0, 23.0);
+        cv.fill_circle(pcx, pcy, pr + 2.5, WHITE);
+        cv.stroke_circle(pcx, pcy, pr + 2.5, 1.6, PANDA_LINE);
+        cv.photo(PANDA_PHOTO, PANDA_SRC, pcx - pr, pcy - pr, pr * 2.0);
+        paw_print(cv, 90.0, 60.0, 0.8, PAW_PINK);
+        cv.heart(375.0, 24.0, 0.42, HEART2);
+        bamboo_sprig(cv, 342.0, 50.0);
 
         // 标题
         cv.text("自动亮度小助手", 210.0, 30.0, Align::Center, false, 17.0, true, PINK);
@@ -748,7 +809,7 @@ impl App {
         cv.text("🎀", 36.0, 331.0, Align::Left, true, 11.0, false, BLACK);
         cv.text("自动规则", 62.0, 331.0, Align::Left, false, 10.0, true, TEXT);
         for (cy, emo, name, s) in [
-            (372.0, "🌙", "平时亮度", &self.idle),
+            (372.0, "🐼", "平时亮度", &self.idle),
             (408.0, "🎮", "游戏亮度", &self.game_s),
             (444.0, "💫", "过渡时长", &self.fade),
         ] {
@@ -1205,6 +1266,38 @@ fn draw_toggle(cv: &Canvas, cy: f64, on: bool) {
     cv.line_round(cx - 13.0, cy, cx + 13.0, cy, 24.0, if on { TOGGLE_ON } else { TOGGLE_OFF });
     let x = cx + if on { 11.0 } else { -11.0 };
     cv.fill_circle(x, cy, 8.0, WHITE);
+}
+
+// ------------------------- 熊猫元素（GDI+ 矢量自绘 + 照片贴纸） -------------------------
+/// 熊猫头像贴纸：由照片裁切为 128×128 圆形 RGBA（BGRA 原始字节）
+const PANDA_PHOTO: &[u8] = include_bytes!("../assets/panda.rgba");
+const PANDA_SRC: i32 = 128;
+const PANDA_LINE: u32 = 0xFFE3B9C7;
+const PAW_PINK: u32 = 0xFFFFB7CC;
+const BAMBOO_STEM: u32 = 0xFF8CCB8A;
+const BAMBOO_LEAF: u32 = 0xFFA9DDA0;
+
+/// 熊猫爪印：一个大掌垫 + 四个小趾垫
+fn paw_print(cv: &Canvas, cx: f64, cy: f64, s: f64, color: u32) {
+    cv.fill_oval(cx, cy + 2.6 * s, 3.7 * s, 2.9 * s, color);
+    for (dx, dy, ang) in [
+        (-4.3, -1.4, -28.0),
+        (-1.45, -3.5, -9.0),
+        (1.45, -3.5, 9.0),
+        (4.3, -1.4, 28.0),
+    ] {
+        cv.fill_rot_ellipse(cx + dx * s, cy + dy * s, 1.55 * s, 1.95 * s, ang, color);
+    }
+}
+
+/// 一小枝竹子（标题右侧装饰）
+fn bamboo_sprig(cv: &Canvas, x: f64, y: f64) {
+    cv.line_round(x, y + 15.0, x + 2.0, y - 11.0, 2.2, BAMBOO_STEM);
+    cv.line_round(x + 2.0, y - 11.0, x + 5.0, y - 19.0, 1.8, BAMBOO_STEM);
+    cv.fill_rot_ellipse(x + 9.0, y - 18.0, 5.5, 1.9, -28.0, BAMBOO_LEAF);
+    cv.fill_rot_ellipse(x + 10.5, y - 9.0, 5.0, 1.8, 12.0, BAMBOO_LEAF);
+    cv.fill_rot_ellipse(x - 4.5, y - 12.0, 5.0, 1.8, -58.0, BAMBOO_LEAF);
+    cv.fill_rot_ellipse(x + 7.5, y + 2.0, 4.6, 1.7, 22.0, BAMBOO_LEAF);
 }
 
 // ------------------------- 窗口过程 -------------------------
