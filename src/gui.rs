@@ -795,12 +795,9 @@ impl App {
             cv.fill_rect(0.0, y0, WIN_W, 15.0, c);
         }
 
-        // 背景装饰：左上熊猫照片圆贴纸 + 粉色爪印，右侧爱心 + 小竹子
-        let (pcx, pcy, pr) = (58.0, 44.0, 23.0);
-        cv.fill_circle(pcx, pcy, pr + 2.5, WHITE);
-        cv.stroke_circle(pcx, pcy, pr + 2.5, 1.6, PANDA_LINE);
-        cv.photo(PANDA_PHOTO, PANDA_SRC, PANDA_SRC, pcx - pr, pcy - pr, pr * 2.0, pr * 2.0);
-        paw_print(cv, 90.0, 60.0, 0.8, PAW_PINK);
+        // 背景装饰：左上是两枚粉色爪印，右侧爱心 + 小竹子
+        paw_print(cv, 56.0, 40.0, 1.15, PAW_PINK);
+        paw_print(cv, 88.0, 58.0, 0.78, PAW_PINK);
         cv.heart(375.0, 24.0, 0.42, HEART2);
         bamboo_sprig(cv, 342.0, 50.0);
 
@@ -851,6 +848,11 @@ impl App {
         draw_toggle(cv, TOGGLE_Y3, self.fullscreen_on);
 
         // 底部
+        // 左下角连接处的熊猫头像圆贴纸（压在页脚左下角）
+        let (pcx, pcy, pr) = (38.0, 648.0, 18.5);
+        cv.fill_circle(pcx, pcy, pr + 2.5, WHITE);
+        cv.stroke_circle(pcx, pcy, pr + 2.5, 1.6, PANDA_LINE);
+        cv.photo(PANDA_PHOTO, PANDA_SRC, PANDA_SRC, pcx - pr, pcy - pr, pr * 2.0, pr * 2.0);
         cv.text(&self.labels.names_line, 34.0, BOTTOM_Y, Align::Left, false, 9.0, false, FAINT_PHOTO);
         cv.round_rect(RESCAN_X1, RESCAN_Y1, RESCAN_X2, RESCAN_Y2, R_BTN, TRACK, BTN_LINE, 1.0);
         cv.text(&self.labels.rescan_label, 348.0, BOTTOM_Y, Align::Center, false, 9.0, true, PINK_DEEP);
