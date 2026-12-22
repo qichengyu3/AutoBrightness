@@ -980,7 +980,7 @@ impl App {
             }
             Err(e) => {
                 let msg = format!("写入开机自启动失败：\n{}", e);
-                message_box(self.hwnd, &msg, "自动亮度", MB_OK | MB_ICONERROR);
+                message_box(self.hwnd, &msg, "花花自动亮度宝贝", MB_OK | MB_ICONERROR);
             }
         }
         self.refresh();
@@ -1072,6 +1072,10 @@ impl App {
     /// 记住当前窗口位置（用户拖动结束 / 隐藏到托盘 / 退出时调用）
     fn save_window_pos(&self) {
         if self.hwnd == 0 {
+            return;
+        }
+        // 最小化时 GetWindowRect 返回的是任务栏图标位置（常见为 -32000），不能当成正常窗口位置保存
+        if unsafe { IsIconic(self.hwnd) } != 0 {
             return;
         }
         let mut r = RECT::default();
@@ -1531,7 +1535,7 @@ pub fn run(minimized: bool) {
             message_box(
                 0,
                 &format!("初始化显示器失败：\n{}", e),
-                "自动亮度",
+                "花花自动亮度宝贝",
                 MB_OK | MB_ICONERROR,
             );
             return;
