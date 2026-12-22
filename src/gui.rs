@@ -118,7 +118,8 @@ extern "system" {
 
 // ------------------------- 配色 -------------------------
 const BG: u32 = 0xFFFFF3F7;
-const CARD: u32 = 0xFFFFFFFF;
+const BG_MASK: u32 = 0x96000000 | (BG & 0x00FFFFFF); // 背景遮罩：淡粉色、约 59% 不透明（照片清晰透出）
+const CARD: u32 = 0xD4FFFFFF; // 卡片：白色但略透明（照片在卡片下也能透一点）
 const CARD_LINE: u32 = 0xFFFFD6E3;
 const PINK: u32 = 0xFFFF6F91;
 const PINK_DEEP: u32 = 0xFFE85D82;
@@ -126,6 +127,9 @@ const TRACK: u32 = 0xFFFFE4EC;
 const TEXT: u32 = 0xFF6B4A5B;
 const MUTED: u32 = 0xFFB994A6;
 const FAINT: u32 = 0xFFD4B3C2;
+// 照片背景上用的深一点的分级文字色（页头副标题 / 底部两行）
+const MUTED_PHOTO: u32 = 0xFF8E6B7C;
+const FAINT_PHOTO: u32 = 0xFF9E7A8B;
 const TOGGLE_ON: u32 = 0xFFFF9DBB;
 const TOGGLE_OFF: u32 = 0xFFEADFE5;
 const BTN_LINE: u32 = 0xFFFFB9CE;
@@ -372,12 +376,13 @@ impl<'a> Canvas<'a> {
         self.fill_poly(&pts, color);
     }
 
-    /// 绘制内嵌的 RGBA 图像（BGRA 像素，带透明），x/y/size 为逻辑坐标
-    fn photo(&self, bytes: &[u8], src_size: i32, x: f64, y: f64, size: f64) {
+    /// 绘制内嵌的 RGBA 图像（BGRA 像素，带透明），x/y/w/h 为逻辑坐标
+    #[allow(clippy::too_many_arguments)]
+    fn photo(&self, bytes: &[u8], src_w: i32, src_h: i32, x: f64, y: f64, w: f64, h: f64) {
         unsafe {
             let mut img: *mut GpImage = null_mut();
             // PixelFormat32bppARGB = 0x0026200A
-            if GdipCreateBitmapFromScan0(src_size, src_size, src_size * 4, 0x0026200A, bytes.as_ptr(), &mut img) != 0
+            if GdipCreateBitmapFromScan0(src_w, src_h, src_w * 4, 0x0026200A, bytes.as_ptr(), &mut img) != 0
                 || img.is_null()
             {
                 return;
@@ -388,8 +393,8 @@ impl<'a> Canvas<'a> {
                 img,
                 self.px(x).round() as i32,
                 self.px(y).round() as i32,
-                self.px(size).round() as i32,
-                self.px(size).round() as i32,
+                self.px(w).round() as i32,
+                self.px(h).round() as i32,
             );
             GdipDisposeImage(img);
         }
@@ -772,20 +777,36 @@ impl App {
     }
 
     fn paint(&self, cv: &Canvas) {
-        cv.fill_rect(0.0, 0.0, WIN_W, WIN_H, BG);
+        // 背景：熊猫照片铺满窗口，叠一层淡粉半透明遮罩（照片稍微透出来）
+        cv.photo(BG_PHOTO, BG_PHOTO_W, BG_PHOTO_H, 0.0, 0.0, WIN_W, WIN_H);
+        cv.fill_rect(0.0, 0.0, WIN_W, WIN_H, BG_MASK);
+        // 顶部渐变遮罩：标题/副标题区域更亮一些，保证可读
+        for i in 0..5u32 {
+            let y0 = i as f64 * 14.0;
+            let alpha = (5 - i as i32).max(0) as u32 * 24;
+            let c = (alpha << 24) | (BG & 0x00FFFFFF);
+            cv.fill_rect(0.0, y0, WIN_W, 14.0, c);
+        }
+        // 底部渐变遮罩：越靠下越不透明，保证最下方两行文字在照片上清晰可读
+        for i in 0..8u32 {
+            let y0 = 556.0 + i as f64 * 15.0;
+            let alpha = (i + 1) * 22;
+            let c = (alpha << 24) | (BG & 0x00FFFFFF);
+            cv.fill_rect(0.0, y0, WIN_W, 15.0, c);
+        }
 
         // 背景装饰：左上熊猫照片圆贴纸 + 粉色爪印，右侧爱心 + 小竹子
         let (pcx, pcy, pr) = (58.0, 44.0, 23.0);
         cv.fill_circle(pcx, pcy, pr + 2.5, WHITE);
         cv.stroke_circle(pcx, pcy, pr + 2.5, 1.6, PANDA_LINE);
-        cv.photo(PANDA_PHOTO, PANDA_SRC, pcx - pr, pcy - pr, pr * 2.0);
+        cv.photo(PANDA_PHOTO, PANDA_SRC, PANDA_SRC, pcx - pr, pcy - pr, pr * 2.0, pr * 2.0);
         paw_print(cv, 90.0, 60.0, 0.8, PAW_PINK);
         cv.heart(375.0, 24.0, 0.42, HEART2);
         bamboo_sprig(cv, 342.0, 50.0);
 
         // 标题
         cv.text("花花自动亮度宝贝", 210.0, 30.0, Align::Center, false, 17.0, true, PINK);
-        cv.text("打游戏亮一点 · 平时暗一点 · 保护眼睛呀", 210.0, 56.0, Align::Center, false, 9.0, false, MUTED);
+        cv.text("打游戏亮一点 · 平时暗一点 · 保护眼睛呀", 210.0, 56.0, Align::Center, false, 9.0, false, MUTED_PHOTO);
 
         // 卡片
         cv.round_rect(16.0, 76.0, 404.0, 194.0, R_CARD, CARD, CARD_LINE, 2.0);
@@ -830,7 +851,7 @@ impl App {
         draw_toggle(cv, TOGGLE_Y3, self.fullscreen_on);
 
         // 底部
-        cv.text(&self.labels.names_line, 34.0, BOTTOM_Y, Align::Left, false, 9.0, false, MUTED);
+        cv.text(&self.labels.names_line, 34.0, BOTTOM_Y, Align::Left, false, 9.0, false, FAINT_PHOTO);
         cv.round_rect(RESCAN_X1, RESCAN_Y1, RESCAN_X2, RESCAN_Y2, R_BTN, TRACK, BTN_LINE, 1.0);
         cv.text(&self.labels.rescan_label, 348.0, BOTTOM_Y, Align::Center, false, 9.0, true, PINK_DEEP);
         cv.text(
@@ -841,7 +862,7 @@ impl App {
             false,
             8.0,
             false,
-            FAINT,
+            FAINT_PHOTO,
         );
     }
 
@@ -1272,6 +1293,10 @@ fn draw_toggle(cv: &Canvas, cy: f64, on: bool) {
 /// 熊猫头像贴纸：由照片裁切为 128×128 圆形 RGBA（BGRA 原始字节）
 const PANDA_PHOTO: &[u8] = include_bytes!("../assets/panda.rgba");
 const PANDA_SRC: i32 = 128;
+/// 窗口背景：第一张熊猫照片（420×676 裁切，BGRA 原始字节）+ 半透明遮罩
+const BG_PHOTO: &[u8] = include_bytes!("../assets/bg_panda.rgba");
+const BG_PHOTO_W: i32 = 420;
+const BG_PHOTO_H: i32 = 676;
 const PANDA_LINE: u32 = 0xFFE3B9C7;
 const PAW_PINK: u32 = 0xFFFFB7CC;
 const BAMBOO_STEM: u32 = 0xFF8CCB8A;
