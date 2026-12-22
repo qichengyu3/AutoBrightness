@@ -697,10 +697,10 @@ impl App {
             0
         };
         let tray_tip = if !auto_on {
-            "自动亮度小助手 · 已暂停".to_string()
+            "花花自动亮度宝贝 · 已暂停".to_string()
         } else {
             format!(
-                "自动亮度小助手 · {} {}",
+                "花花自动亮度宝贝 · {} {}",
                 if in_game { "游戏" } else { "平时" },
                 cur_s
             )
@@ -784,7 +784,7 @@ impl App {
         bamboo_sprig(cv, 342.0, 50.0);
 
         // 标题
-        cv.text("自动亮度小助手", 210.0, 30.0, Align::Center, false, 17.0, true, PINK);
+        cv.text("花花自动亮度宝贝", 210.0, 30.0, Align::Center, false, 17.0, true, PINK);
         cv.text("打游戏亮一点 · 平时暗一点 · 保护眼睛呀", 210.0, 56.0, Align::Center, false, 9.0, false, MUTED);
 
         // 卡片
@@ -1080,7 +1080,7 @@ impl App {
         logger::info("隐藏到托盘");
         if !self.tray_notified {
             self.tray_notified = true;
-            self.notify("我缩到右下角托盘啦，点小图标叫我出来～", "自动亮度小助手");
+            self.notify("我缩到右下角托盘啦，点小图标叫我出来～", "花花自动亮度宝贝");
         }
     }
 
@@ -1127,7 +1127,7 @@ impl App {
         let mut nid = self.tray_nid(NIF_MESSAGE | NIF_ICON | NIF_TIP);
         nid.uCallbackMessage = WM_APP_TRAY;
         nid.hIcon = self.tray_icons[0];
-        copy_wide(&mut nid.szTip, "自动亮度小助手");
+        copy_wide(&mut nid.szTip, "花花自动亮度宝贝");
         unsafe {
             if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
                 self.tray_added = true;
@@ -1491,7 +1491,7 @@ pub fn run(minimized: bool) {
             SetLastError(0);
             let _hmutex = CreateMutexW(null_mut(), 0, name.as_ptr());
             if GetLastError() == ERROR_ALREADY_EXISTS {
-                message_box(0, "自动亮度小助手已经在运行啦～", "自动亮度", MB_OK | MB_ICONINFORMATION);
+                message_box(0, "花花自动亮度宝贝已经在运行啦～", "花花自动亮度宝贝", MB_OK | MB_ICONINFORMATION);
                 return;
             }
         }
@@ -1577,7 +1577,7 @@ pub fn run(minimized: bool) {
     };
     unsafe {
         if GdiplusStartup(&mut token, &input, null_mut()) != 0 {
-            message_box(0, "GDI+ 初始化失败", "自动亮度", MB_OK | MB_ICONERROR);
+            message_box(0, "GDI+ 初始化失败", "花花自动亮度宝贝", MB_OK | MB_ICONERROR);
             return;
         }
     }
@@ -1669,7 +1669,7 @@ pub fn run(minimized: bool) {
         tray_icons,
     ));
     let app_ptr: *mut App = &mut *app;
-    let title = wide("自动亮度小助手");
+    let title = wide("花花自动亮度宝贝");
     let hwnd = unsafe {
         CreateWindowExW(
             0,

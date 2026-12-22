@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use win::con_out;
 
 const HELP: &str = "\
-自动亮度 AutoBrightness —— 可爱风的带可视化窗口的显示器亮度管理（只控制系统主显示器）
+花花自动亮度宝贝 AutoBrightness —— 可爱风的带可视化窗口的显示器亮度管理（只控制系统主显示器）
   · 打游戏时主显示器亮度 = 游戏亮度，平时 = 平时亮度，带平滑渐变
   · 判定：前台窗口进程命中 Steam 游戏 / games.txt 手动名单 /（可选）全屏非排除进程
   · 窗口里可调 平时亮度 / 游戏亮度 / 过渡时长 / 手动亮度 / 启用开关 / 开机自启动
