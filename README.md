@@ -1,6 +1,8 @@
-# AutoBrightness（Rust 原生版）
+# AutoBrightness（Rust 原生版）· 花花自动亮度宝贝
 
-「花花自动亮度宝贝」（原自动亮度小助手）的 Rust 原生重写：单个原生 exe（约 1.6 MB，无运行时依赖），Win32 API + GDI+ 自绘界面 + 系统托盘，只控制系统主显示器。界面带熊猫元素：窗口背景为熊猫照片（淡粉半透明遮罩 + 顶部/底部渐变，文字依旧清晰）+ 左上熊猫头像圆贴纸 + 爪印 + 小竹子 + 熊猫 emoji。
+「花花自动亮度宝贝」（原自动亮度小助手）的 Rust 原生重写：单个原生 exe（约 1.6 MB，无运行时依赖），Win32 API + GDI+ 自绘界面 + 系统托盘，只控制系统主显示器。界面带熊猫元素：窗口背景为熊猫照片（淡粉半透明遮罩 + 顶部/底部渐变，文字依旧清晰）+ 左下角熊猫头像圆贴纸 + 顶部两枚粉色爪印 + 小竹子 + 熊猫 emoji。
+
+更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 功能
 
@@ -55,7 +57,7 @@ cargo test
 | `build.rs` | 调用 `rc.exe` 把三个状态图标编进 exe 资源 |
 | `assets/icon.ico` | 应用图标 / 平时态托盘图标 |
 | `assets/icon_game.ico` / `icon_paused.ico` | 游戏态（金色）/ 暂停态（灰色）托盘图标 |
-| `assets/panda.rgba` | 熊猫头像圆贴纸（128×128 BGRA，由照片裁切，内嵌进 exe） |
+| `assets/panda.rgba` | 熊猫头像圆贴纸（128×128 BGRA，由照片裁切，内嵌进 exe，绘制在窗口左下角） |
 | `assets/bg_panda.rgba` | 窗口背景熊猫照片（420×676 BGRA 裁切，内嵌进 exe，绘制时叠半透明遮罩） |
 
 ## 已知说明
