@@ -1,0 +1,8 @@
+/target/
+/AutoBrightness.exe
+*.log
+*.log.*
+*.tmp
+config.json
+exclude.txt
+/icon.ico

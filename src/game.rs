@@ -1,0 +1,351 @@
+//! 游戏判定：前台进程、全屏判断、Steam 扫描、手动名单
+use std::collections::{BTreeSet, HashSet};
+use std::fs;
+use std::path::Path;
+
+use crate::logger;
+use crate::win::*;
+
+/// 全屏也不算游戏的进程（浏览器 / 播放器 / 系统界面等）
+pub const EXCLUDE_FULLSCREEN: &[&str] = &[
+    "explorer.exe", "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe",
+    "vivaldi.exe", "360chrome.exe", "qqbrowser.exe", "quark.exe",
+    "mpv.exe", "vlc.exe", "potplayer.exe", "potplayer64.exe", "potplayermini.exe",
+    "potplayermini64.exe", "wmplayer.exe", "mpc-hc64.exe", "mpc-hc.exe", "mpc-be64.exe",
+    "bilibili.exe", "qqmusic.exe", "cloudmusic.exe", "kugou.exe",
+    "code.exe", "devenv.exe", "pycharm64.exe", "idea64.exe", "windowsterminal.exe",
+    "applicationframehost.exe", "searchhost.exe", "startmenuexperiencehost.exe",
+    "systemsettings.exe", "taskmgr.exe", "notepad.exe",
+    // 桌面整理 / 桌面壁纸类常驻程序（窗口铺满桌面，会被误判成全屏游戏）
+    "desktopmgr.exe", "desktopmgr64.exe", "deskwallpaper.exe", "lauchwallpaper.exe",
+    // 截图 / 启动器 / 聊天软件：截图选区时会创建全屏覆盖层窗口，不是游戏
+    "utools.exe", "snipaste.exe", "pixpin.exe", "snippingtool.exe", "screenclippinghost.exe",
+    "screensketch.exe", "sgtool.exe", "weixin.exe", "wechat.exe", "qq.exe", "tim.exe",
+    "dingtalk.exe", "feishu.exe", "lark.exe",
+];
+
+/// 安装器 / 运行时 / 壁纸引擎组件之类的非游戏 exe 关键字（忽略大小写）
+const JUNK_TOKENS: &[&str] = &[
+    "unins", "vcredist", "dxsetup", "dxwebsetup", "directx", "redist", "setup", "install",
+    "crashhandler", "crashreport", "unitycrashhandler", "oalinst", "dotnet", "createprocess",
+    "cleanup",
+    // Wallpaper Engine 及其辅助工具（在 Steam 库里但不是游戏）
+    "wallpaper", "apputil", "diagnostics", "resourcecompiler", "steamredownloadfixer",
+    "unittestscene", "winrtutil", "crash_reporter", "crs-handler",
+];
+
+pub fn is_junk_exe(lower_name: &str) -> bool {
+    JUNK_TOKENS.iter().any(|t| lower_name.contains(t))
+}
+
+pub fn is_excluded_fullscreen(lower_name: &str) -> bool {
+    EXCLUDE_FULLSCREEN.contains(&lower_name)
+}
+
+/// 全屏兜底是否排除该进程：内置排除表 + exclude.txt 自定义名单
+pub fn is_fullscreen_excluded(lower_name: &str, extra: &HashSet<String>) -> bool {
+    is_excluded_fullscreen(lower_name) || extra.contains(lower_name)
+}
+
+/// 返回 (进程名小写, hwnd)；拿不到进程名时进程名为 None
+pub fn foreground_process() -> (Option<String>, HWND) {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd == 0 {
+            return (None, 0);
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return (None, hwnd);
+        }
+        let h = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if h == 0 {
+            return (None, hwnd);
+        }
+        let mut buf = [0u16; 1024];
+        let mut size: u32 = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut size);
+        CloseHandle(h);
+        if ok != 0 {
+            let path = String::from_utf16_lossy(&buf[..size as usize]);
+            let name = path
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or("")
+                .to_lowercase();
+            (Some(name), hwnd)
+        } else {
+            (None, hwnd)
+        }
+    }
+}
+
+pub fn is_fullscreen(hwnd: HWND) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe {
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return false;
+        }
+        let sw = GetSystemMetrics(SM_CXSCREEN);
+        let sh = GetSystemMetrics(SM_CYSCREEN);
+        rect.left <= 0 && rect.top <= 0 && rect.right >= sw && rect.bottom >= sh
+    }
+}
+
+fn reg_string(root: HKEY, subkey: &str, name: &str) -> Option<String> {
+    unsafe {
+        let mut hk: HKEY = 0;
+        let sub = wide(subkey);
+        if RegOpenKeyExW(root, sub.as_ptr(), 0, KEY_QUERY_VALUE, &mut hk) != 0 {
+            return None;
+        }
+        let nm = wide(name);
+        let mut typ: u32 = 0;
+        let mut buf = [0u16; 2048];
+        let mut cb: u32 = (buf.len() * 2) as u32;
+        let rc = RegQueryValueExW(
+            hk,
+            nm.as_ptr(),
+            std::ptr::null_mut(),
+            &mut typ,
+            buf.as_mut_ptr() as *mut u8,
+            &mut cb,
+        );
+        RegCloseKey(hk);
+        if rc != 0 {
+            return None;
+        }
+        let chars = (cb as usize / 2).min(buf.len());
+        Some(from_wide(&buf[..chars]))
+    }
+}
+
+/// 从 libraryfolders.vdf 中提取所有 "path" 字段（把 \\ 还原为 \）
+pub fn parse_library_paths(vdf: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = vdf.as_bytes();
+    let needle = b"\"path\"";
+    let mut i = 0;
+    while i + needle.len() <= bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let mut j = i + needle.len();
+            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'"' {
+                j += 1;
+                let start = j;
+                while j < bytes.len() && bytes[j] != b'"' {
+                    j += 1;
+                }
+                if j <= bytes.len() && j > start {
+                    let raw = &vdf[start..j];
+                    out.push(raw.replace("\\\\", "\\"));
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn collect_exes(dir: &Path, depth: u32, out: &mut HashSet<String>) {
+    // Wallpaper Engine 整个目录都是壁纸工具，不算游戏
+    if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+        if name.eq_ignore_ascii_case("wallpaper_engine") {
+            return;
+        }
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_file() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                let lower = name.to_lowercase();
+                if lower.ends_with(".exe") && !is_junk_exe(&lower) {
+                    out.insert(lower);
+                }
+            }
+        } else if ft.is_dir() && depth < 3 {
+            collect_exes(&path, depth + 1, out);
+        }
+    }
+}
+
+/// 扫描所有 Steam 库中 steamapps/common 下的 .exe 文件名
+pub fn scan_steam_exes() -> HashSet<String> {
+    let mut libs: BTreeSet<String> = BTreeSet::new();
+    if let Some(p) = reg_string(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") {
+        libs.insert(p);
+    }
+    let initial: Vec<String> = libs.iter().cloned().collect();
+    for p in initial {
+        let vdf = Path::new(&p).join("steamapps").join("libraryfolders.vdf");
+        if let Ok(text) = fs::read_to_string(&vdf) {
+            for path in parse_library_paths(&text) {
+                libs.insert(path);
+            }
+        }
+    }
+    let mut exes: HashSet<String> = HashSet::new();
+    for lib in &libs {
+        let common = Path::new(lib).join("steamapps").join("common");
+        if common.is_dir() {
+            collect_exes(&common, 0, &mut exes);
+        }
+    }
+    exes
+}
+
+/// 名单类文本解析（games.txt / exclude.txt 共用）：一行一个 exe 文件名，可不带 .exe，# 开头为注释
+pub fn parse_name_list(text: &str) -> HashSet<String> {
+    let mut result = HashSet::new();
+    let text = text.trim_start_matches('\u{feff}');
+    for line in text.lines() {
+        let line = line.trim().to_lowercase();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.ends_with(".exe") {
+            result.insert(line);
+        } else {
+            result.insert(format!("{}.exe", line));
+        }
+    }
+    result
+}
+
+/// 手动游戏名单 games.txt：一行一个 exe 文件名（不带 .exe 也行）
+pub fn load_manual_games() -> HashSet<String> {
+    let path = logger::base_dir().join("games.txt");
+    match fs::read_to_string(&path) {
+        Ok(text) => parse_name_list(&text),
+        Err(_) => HashSet::new(),
+    }
+}
+
+/// 自定义全屏排除名单 exclude.txt（不改代码就能把误判的软件拉黑）
+pub fn exclude_file_path() -> std::path::PathBuf {
+    logger::base_dir().join("exclude.txt")
+}
+
+pub const EXCLUDE_TEMPLATE: &str = "# 全屏也不算游戏的程序：一行一个 exe 文件名（不区分大小写，可不带 .exe）\n# 例：\n# gameoverlayui\n# notepad\n";
+
+pub fn load_exclude_list() -> HashSet<String> {
+    match fs::read_to_string(exclude_file_path()) {
+        Ok(text) => parse_name_list(&text),
+        Err(_) => HashSet::new(),
+    }
+}
+
+/// 确保 exclude.txt 存在（不存在时写一个带注释的模板，方便用户直接编辑）
+pub fn ensure_exclude_file() {
+    let path = exclude_file_path();
+    if !path.exists() {
+        let _ = fs::write(&path, EXCLUDE_TEMPLATE);
+    }
+}
+
+/// 返回 (是否游戏, 进程名, 原因)
+pub fn detect_game(
+    game_set: &HashSet<String>,
+    fullscreen_as_game: bool,
+    extra_exclude: &HashSet<String>,
+) -> (bool, Option<String>, &'static str) {
+    let (proc, hwnd) = foreground_process();
+    if hwnd == 0 {
+        return (false, None, "无前台窗口");
+    }
+    if let Some(p) = &proc {
+        if game_set.contains(p) {
+            return (true, proc, "游戏名单");
+        }
+    }
+    // 拿不到进程名（管理员进程等）时，仍保留 hwnd 做全屏兜底
+    let excluded = match &proc {
+        Some(p) => is_fullscreen_excluded(p, extra_exclude),
+        None => false,
+    };
+    if fullscreen_as_game && !excluded && is_fullscreen(hwnd) {
+        return (true, proc, "全屏窗口");
+    }
+    (false, proc, "非游戏")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn junk_filter() {
+        assert!(is_junk_exe("vcredist_x64.exe"));
+        assert!(is_junk_exe("UnityCrashHandler64.exe".to_lowercase().as_str()));
+        assert!(is_junk_exe("setup.exe"));
+        assert!(is_junk_exe("wallpaperui.exe"));
+        assert!(is_junk_exe("wallpaper64.exe"));
+        assert!(is_junk_exe("apputil32.exe"));
+        assert!(is_junk_exe("crs-handler.exe"));
+        assert!(!is_junk_exe("hades.exe"));
+        assert!(!is_junk_exe("helldivers2.exe"));
+    }
+
+    #[test]
+    fn exclude_list() {
+        assert!(is_excluded_fullscreen("chrome.exe"));
+        assert!(is_excluded_fullscreen("desktopmgr64.exe"));
+        assert!(is_excluded_fullscreen("utools.exe"));
+        assert!(is_excluded_fullscreen("snipaste.exe"));
+        assert!(is_excluded_fullscreen("snippingtool.exe"));
+        assert!(is_excluded_fullscreen("weixin.exe"));
+        assert!(!is_excluded_fullscreen("hades.exe"));
+    }
+
+    #[test]
+    fn name_list_parse() {
+        let set = parse_name_list("\u{feff}# 注释\nUtools\nsnipaste.exe\n\n  # x\nNotepad.EXE\n");
+        assert!(set.contains("utools.exe"));
+        assert!(set.contains("snipaste.exe"));
+        assert!(set.contains("notepad.exe"));
+        assert_eq!(set.len(), 3);
+    }
+
+    #[test]
+    fn custom_exclude_works() {
+        let extra = parse_name_list("notepad\nmycapture.exe\n");
+        assert!(is_fullscreen_excluded("mycapture.exe", &extra));
+        assert!(is_fullscreen_excluded("notepad.exe", &extra));
+        assert!(is_fullscreen_excluded("utools.exe", &extra)); // 内置排除表仍然生效
+        assert!(!is_fullscreen_excluded("hades.exe", &extra));
+        assert!(!is_fullscreen_excluded("mycapture.exe", &HashSet::new()));
+    }
+
+    #[test]
+    fn vdf_parse() {
+        let vdf = r#"
+"libraryfolders"
+{
+	"0"
+	{
+		"path"		"C:\\Program Files (x86)\\Steam"
+		"label"		""
+	}
+	"1"
+	{
+		"path"		"D:\\SteamLibrary"
+	}
+}"#;
+        let paths = parse_library_paths(vdf);
+        assert_eq!(paths, vec![r"C:\Program Files (x86)\Steam", r"D:\SteamLibrary"]);
+    }
+}

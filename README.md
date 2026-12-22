@@ -1,0 +1,70 @@
+# AutoBrightness（Rust 原生版）
+
+「自动亮度小助手」的 Rust 原生重写：单个原生 exe（约 400 KB，无运行时依赖），Win32 API + GDI+ 自绘界面 + 系统托盘，只控制系统主显示器。
+
+## 功能
+
+- 打游戏时把主显示器亮度调到「游戏亮度」，平时调到「平时亮度」，带 smoothstep 平滑渐变
+- 游戏判定：前台进程命中 Steam 库扫描 / `games.txt` 手动名单 /（可开关）全屏非排除进程
+- 可爱风 420×676 自绘面板：状态、手动亮度、平时/游戏亮度、过渡时长、启用自动切换、开机自启动、全屏也算游戏、重新扫描
+- 写入后回读校验：显示器写不进亮度（DDC/CI 未开/休眠/转接器不透传）时不再谎报成功，界面提示「该显示器可能不支持 DDC/CI」
+- **即时响应**：`SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` 监听前台切换，切到游戏/退出游戏立即调光；2 秒轮询保留作兜底
+- **误判自助排除**：`exclude.txt`（一行一个 exe 名，`#` 注释）加入「全屏也不算游戏」的进程，点面板「重新扫描」生效；托盘右键「编辑排除名单」可直接打开（不存在时写模板）。内置排除表已含浏览器/播放器/桌面整理/Wallpaper Engine/常见截图与聊天软件（utools、snipaste、截图工具、微信、QQ…）
+- **托盘增强**：tooltip 显示状态和亮度（如「自动亮度小助手 · 平时 5%」）；图标按状态换色（平时默认粉、游戏金色、暂停灰色）；托盘图标上滚轮直接 ±5% 调亮度；右键菜单（打开面板 / 编辑排除名单 / 退出）
+- **开机自启动**：优先登记「登录时触发」的 Windows 计划任务（任务名 `AutoBrightness`，需一次 UAC 管理员确认），失败/取消时不动旧状态；兼容旧的 HKCU Run 键（切换成功会清掉旧值）
+- **记住窗口位置**：拖动结束后自动保存到 `config.json` 的 `window_pos`，下次启动回到原位（若位置已不在任何显示器内则自动居中）
+- 点 X 隐藏到托盘；托盘左键打开面板；高 DPI（Per-Monitor V2）跨屏移动自动重排缩放、不裁切
+- 配置 `config.json`、日志 `auto_brightness.log`（512KB×2 滚动）、`games.txt`、`exclude.txt` 均在 exe 同目录
+
+## 命令行
+
+```
+AutoBrightness.exe              启动窗口
+AutoBrightness.exe --minimized  启动并缩到托盘（开机自启用）
+AutoBrightness.exe --test       只读自检（含额外排除名单条数）
+AutoBrightness.exe --set 30     设置主显示器亮度 30% 后退出
+AutoBrightness.exe --dry        演练：每 2 秒打印判定，不改亮度
+```
+
+隐藏参数（供 UAC 提权助手调用）：`--task-install` / `--task-remove`。
+测试/降级用环境变量：`AUTOBRIGHTNESS_NO_MUTEX=1` 跳过单实例互斥体，`AUTOBRIGHTNESS_NO_TRAY=1` 强制无托盘降级分支。
+
+## 构建
+
+需要 Rust（stable，x86_64-pc-windows-msvc）与 MSVC 链接器；`rc.exe`（Windows SDK）存在时自动把 `assets/icon.ico`、`icon_game.ico`、`icon_paused.ico` 嵌入 exe 资源（ID 1/2/3），找不到则运行时从 exe 同目录 `icon.ico` 回退。
+
+```
+cargo build --release
+cargo test
+```
+
+产物：`target/release/AutoBrightness.exe`。依赖只有 `serde` / `serde_json`（配置 JSON）；Win32 / GDI+ / dxva2 均为原始 FFI 声明（`src/win.rs`、`src/gui.rs`），无其他运行时依赖。
+
+## 模块
+
+| 文件 | 职责 |
+|---|---|
+| `src/main.rs` | 入口、CLI（--test / --set / --dry / --task-install / --task-remove）、帮助 |
+| `src/win.rs` | Win32 FFI 声明（user32/kernel32/gdi32/shell32/advapi32/dxva2）、宽字符、OEM 解码、控制台输出 |
+| `src/config.rs` | 配置读写与校验、窗口位置、开机自启动（计划任务 + 旧 Run 键、UAC 提权助手） |
+| `src/logger.rs` | 滚动日志、exe 目录 / `%LOCALAPPDATA%` 回退、`base_dir()` |
+| `src/ddc.rs` | 显示器枚举、主显示器 DDC/CI 句柄、百分比换算、smoothstep 渐变 `transition()`、写入回读校验 |
+| `src/game.rs` | 前台进程、全屏判定、Steam 库扫描、`games.txt`、`exclude.txt`、`detect_game()` |
+| `src/runtime.rs` | `Shared` 共享状态、监控线程、手动亮度工作线程 |
+| `src/gui.rs` | GDI+ 自绘画布、界面布局与交互、窗口过程、WinEventHook、托盘图标/提示/滚轮/菜单、GUI 启动流程 |
+| `build.rs` | 调用 `rc.exe` 把三个状态图标编进 exe 资源 |
+| `assets/icon.ico` | 应用图标 / 平时态托盘图标 |
+| `assets/icon_game.ico` / `icon_paused.ico` | 游戏态（金色）/ 暂停态（灰色）托盘图标 |
+
+## 已知说明
+
+- 进程名读不到（如管理员进程）时保留 hwnd 做全屏兜底（全屏则算游戏）。
+- 多屏切换已移除；`enumerate_displays` 仍用于 `--test` 展示与全屏/窗口位置判断。
+- 首次从旧 Run 键切到计划任务：点面板「开机自启动」关 → 再开 → 弹一次 UAC 点「是」；之后关闭同样需要一次 UAC。
+- 无管理员权限时 `--task-install` 会以退出码 1 结束并在日志写「计划任务 创建失败: 错误: 拒绝访问。」（UAC 流程由主程序发起）。
+
+## License
+
+[Apache-2.0](LICENSE)
+
+> AI生成
