@@ -1468,6 +1468,15 @@ unsafe fn apply_client_size(
     }
 }
 
+/// 逻辑客户区 420×676 在给定 DPI 下的物理像素客户区尺寸
+fn client_size_for_dpi(dpi: u32) -> (i32, i32) {
+    let scale = dpi as f64 / 96.0;
+    (
+        (WIN_W * scale).round() as i32,
+        (WIN_H * scale).round() as i32,
+    )
+}
+
 /// 窗口放在 (x,y) 时是否至少有一部分（80×60 像素）落在某块显示器内，避免恢复到“跑丢”的位置
 fn window_pos_visible(x: i32, y: i32, ow: i32, oh: i32) -> bool {
     for d in ddc::enumerate_displays() {
@@ -1722,6 +1731,26 @@ pub fn run(minimized: bool) {
         return;
     }
     app.hwnd = hwnd;
+    // 窗口如果落在上次保存位置所在显示器，而那块屏的缩放与主屏不同（例如主屏 4K@150%、窗口在 1080p@100%），
+    // 前面用的 GetDpiForSystem() 只是主屏缩放；建窗后按窗口实际所在显示器的 DPI 重算尺寸，否则窗口会偏大/偏小，
+    // 要拖到另一块屏再拖回来触发 WM_DPICHANGED 才恢复正常。
+    let actual_dpi = unsafe { GetDpiForWindow(hwnd) };
+    let (ow, oh, cw, ch) = if actual_dpi > 0 && actual_dpi != dpi {
+        app.scale = actual_dpi as f32 / 96.0;
+        let (cw, ch) = client_size_for_dpi(actual_dpi);
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: cw,
+            bottom: ch,
+        };
+        unsafe {
+            AdjustWindowRectEx(&mut rc, WND_STYLE, 0, 0);
+        }
+        (rc.right - rc.left, rc.bottom - rc.top, cw, ch)
+    } else {
+        (ow, oh, cw, ch)
+    };
     // 建窗后按实际客户区再校正一次外框（Win11 边框度量与 AdjustWindowRectEx 可能有±几像素误差）
     unsafe {
         apply_client_size(hwnd, 0, 0, false, ow, oh, cw, ch);
@@ -1796,9 +1825,17 @@ mod tests {
 
     #[test]
     fn slider_format() {
-        let b = Slider::new(SliderKind::Idle, 372.0, 126.0, 330.0, 0.0, 100.0, 1.0, 14.0, 390.0);
-        assert_eq!(b.fmt_val(), "14%");
+        let s = Slider::new(SliderKind::Idle, 372.0, 126.0, 330.0, 0.0, 100.0, 1.0, 14.0, 390.0);
+        assert_eq!(s.fmt_val(), "14%");
         let f = Slider::new(SliderKind::Fade, 444.0, 126.0, 330.0, 0.0, 3.0, 0.1, 1.0, 390.0);
         assert_eq!(f.fmt_val(), "1.0s");
+    }
+
+    #[test]
+    fn client_size_follows_window_dpi() {
+        // 100% / 125% / 150% 下的物理客户区（420×676 逻辑单位）
+        assert_eq!(client_size_for_dpi(96), (420, 676));
+        assert_eq!(client_size_for_dpi(120), (525, 845));
+        assert_eq!(client_size_for_dpi(144), (630, 1014));
     }
 }

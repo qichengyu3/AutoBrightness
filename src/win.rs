@@ -343,6 +343,7 @@ extern "system" {
     pub fn SetCursor(cur: HCURSOR) -> HCURSOR;
     pub fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
     pub fn GetDpiForSystem() -> u32;
+    pub fn GetDpiForWindow(hwnd: HWND) -> u32;
     pub fn SetWinEventHook(
         event_min: u32,
         event_max: u32,

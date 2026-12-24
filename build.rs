@@ -17,12 +17,14 @@ fn main() {
     };
 
     // 1 = 平时 / 默认图标，2 = 游戏，3 = 暂停（后两个用于托盘状态图标，缺失时运行时回退到默认）
-    let mut src = format!("1 ICON \"{}\"\n", icon.display());
+    // 资源路径写成相对 manifest 的 ASCII 路径，并在 manifest 目录下运行 rc.exe：
+    // 工程目录含中文时，rc.exe 按 ANSI 代码页读 .rc 里的绝对路径会 “file not found”，图标资源就静默丢了
+    let mut src = String::from("1 ICON \"assets\\\\icon.ico\"\n");
     for (id, name) in [(2, "icon_game.ico"), (3, "icon_paused.ico")] {
         let p = assets.join(name);
         println!("cargo:rerun-if-changed={}", p.display());
         if p.is_file() {
-            src.push_str(&format!("{} ICON \"{}\"\n", id, p.display()));
+            src.push_str(&format!("{} ICON \"assets\\\\{}\"\n", id, name));
         }
     }
     if std::fs::write(&rc_file, src).is_err() {
@@ -30,13 +32,14 @@ fn main() {
         return;
     }
     match Command::new(&rc_exe)
+        .current_dir(&manifest)
         .arg("/nologo")
         .arg("/fo")
         .arg(&res_file)
         .arg(&rc_file)
         .status()
     {
-        Ok(st) if st.success() => {
+        Ok(st) if st.success() && res_file.is_file() => {
             println!("cargo:rustc-link-arg-bins={}", res_file.display());
         }
         _ => {
