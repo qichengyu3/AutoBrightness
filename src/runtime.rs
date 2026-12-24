@@ -75,12 +75,43 @@ pub struct Shared {
 /// 退出游戏后需连续保持非游戏多少秒才降回平时亮度（防抖：全屏程序的控制条/弹窗、其它窗口短暂抢前台）
 const LEAVE_HOLD_SECONDS: f64 = 3.0;
 
+/// 本轮是否需要切换亮度（纯函数，便于单测）。
+/// `leave_for` 是「游戏 → 平时」等待已持续的时长，None 表示尚未开始计时。
+fn should_apply(
+    in_game: bool,
+    last_state: Option<bool>,
+    target: i32,
+    last_target: Option<i32>,
+    force: bool,
+    leave_for: Option<Duration>,
+) -> bool {
+    let state_changed = Some(in_game) != last_state;
+    let target_changed = Some(target) != last_target;
+    if !(state_changed || target_changed || force) {
+        return false;
+    }
+    // 游戏 → 平时 的状态切换要走防抖：连续保持非游戏满 LEAVE_HOLD_SECONDS 才放行。
+    // 注意不能拿 target_changed 判断“用户改了数值”——状态一变目标值自然也会变。
+    // 进入游戏、改数值（force）、平时状态下改平时亮度都立即生效。
+    if !in_game && state_changed && last_state == Some(true) && !force {
+        return leave_for.is_some_and(|d| d >= Duration::from_secs_f64(LEAVE_HOLD_SECONDS));
+    }
+    true
+}
+
 /// 后台线程：轮询前台窗口，状态或目标变化时平滑切亮度
 pub fn monitor_loop(shared: Arc<Shared>) {
+    let own_name = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
+        .unwrap_or_else(|| "autobrightness.exe".to_string());
     let mut last_state: Option<bool> = None;
     let mut last_target: Option<i32> = None;
     let mut fail_logged = false;
     let mut leave_since: Option<Instant> = None;
+    // 最近一次「前台不是本软件自身」的判定结果；打开面板/菜单时沿用，
+    // 否则面板抢到前台会被判成非游戏，3 秒后亮度掉回平时，关掉面板又弹回去
+    let mut last_detect: Option<(bool, Option<String>, &'static str)> = None;
 
     while !shared.stop.load(Ordering::SeqCst) {
         {
@@ -93,7 +124,13 @@ pub fn monitor_loop(shared: Arc<Shared>) {
             let (in_game, proc, why) = {
                 let set = shared.game_set.read().unwrap();
                 let ex = shared.exclude_set.read().unwrap();
-                detect_game(&set, cfg.fullscreen_as_game, &ex)
+                let (ig, pr, wh) = detect_game(&set, cfg.fullscreen_as_game, &ex);
+                if pr.as_deref() == Some(own_name.as_str()) {
+                    last_detect.clone().unwrap_or((false, pr, "自身窗口"))
+                } else {
+                    last_detect = Some((ig, pr.clone(), wh));
+                    (ig, pr, wh)
+                }
             };
             shared.in_game.store(in_game, Ordering::SeqCst);
             *shared.proc_name.lock().unwrap() = proc.clone().unwrap_or_default();
@@ -103,18 +140,15 @@ pub fn monitor_loop(shared: Arc<Shared>) {
                 let target = if in_game { cfg.bright_game } else { cfg.bright_idle };
                 let force = shared.force_apply.load(Ordering::SeqCst);
                 let state_changed = Some(in_game) != last_state;
-                let target_changed = Some(target) != last_target;
-                let mut apply = state_changed || target_changed || force;
-                if apply && !in_game && state_changed && !target_changed && !force && last_state == Some(true) {
-                    // 游戏 → 平时：先确认非游戏状态连续保持 LEAVE_HOLD_SECONDS 秒，
-                    // 避免全屏程序弹出控制条或别的窗口短暂抢前台时亮度掉下去又弹回来
-                    let since = *leave_since.get_or_insert_with(Instant::now);
-                    apply = since.elapsed().as_secs_f64() >= LEAVE_HOLD_SECONDS;
-                }
                 if in_game || !state_changed {
                     leave_since = None;
                 }
-                if apply {
+                // 刚开始「游戏 → 平时」的切换：记下开始时间，等满防抖时长再放行
+                if !in_game && state_changed && last_state == Some(true) && !force && leave_since.is_none() {
+                    leave_since = Some(Instant::now());
+                }
+                let leave_for = leave_since.map(|t| t.elapsed());
+                if should_apply(in_game, last_state, target, last_target, force, leave_for) {
                     let ok = ddc.monitor.transition(target, cfg.fade_seconds);
                     shared.supported.store(ddc.monitor.supported, Ordering::SeqCst);
                     if ok {
@@ -181,5 +215,58 @@ pub fn manual_worker(shared: Arc<Shared>) {
             shared.supported.store(ddc.monitor.supported, Ordering::SeqCst);
             logger::warn("手动设置亮度失败");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hold() -> Duration {
+        Duration::from_secs_f64(LEAVE_HOLD_SECONDS)
+    }
+
+    #[test]
+    fn first_run_and_enter_game_apply_immediately() {
+        // 首次运行（没有上次状态）直接按当前判定落地
+        assert!(should_apply(false, None, 1, None, false, None));
+        assert!(should_apply(true, None, 42, None, false, None));
+        // 平时 → 游戏：进入游戏立即切高亮
+        assert!(should_apply(true, Some(false), 42, Some(1), false, None));
+    }
+
+    #[test]
+    fn game_to_idle_waits_for_hold_even_when_target_value_differs() {
+        // 真实配置：游戏 42% / 平时 1%。状态一变目标值自然不同，也必须等满防抖时长
+        assert!(!should_apply(false, Some(true), 1, Some(42), false, Some(Duration::ZERO)));
+        assert!(!should_apply(
+            false,
+            Some(true),
+            1,
+            Some(42),
+            false,
+            Some(hold() - Duration::from_millis(1))
+        ));
+        assert!(should_apply(false, Some(true), 1, Some(42), false, Some(hold())));
+        // 游戏亮度与平时亮度相同时同样要等
+        assert!(!should_apply(false, Some(true), 1, Some(1), false, Some(Duration::from_millis(100))));
+    }
+
+    #[test]
+    fn returning_to_game_while_waiting_does_not_switch() {
+        // 等待退出途中又回到全屏：上次应用的状态仍是游戏，不产生任何切换
+        assert!(!should_apply(true, Some(true), 42, Some(42), false, Some(hold())));
+    }
+
+    #[test]
+    fn force_and_value_edits_apply_immediately() {
+        // 面板改数值 / 重新开启自动切换：force 直接放行，不等防抖
+        assert!(should_apply(false, Some(true), 1, Some(42), true, Some(Duration::ZERO)));
+        // 平时状态下改平时亮度
+        assert!(should_apply(false, Some(false), 5, Some(1), false, None));
+        // 游戏中改游戏亮度
+        assert!(should_apply(true, Some(true), 58, Some(42), false, None));
+        // 什么都没变：不切
+        assert!(!should_apply(false, Some(false), 1, Some(1), false, None));
     }
 }
