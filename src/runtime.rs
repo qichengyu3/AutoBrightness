@@ -1,7 +1,7 @@
 //! 跨线程共享状态、监控线程与手动亮度工作线程（单屏版：只控制主显示器）
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::ddc::DisplayMonitor;
@@ -72,11 +72,15 @@ pub struct Shared {
     pub manual_cv: Condvar,
 }
 
+/// 退出游戏后需连续保持非游戏多少秒才降回平时亮度（防抖：全屏程序的控制条/弹窗、其它窗口短暂抢前台）
+const LEAVE_HOLD_SECONDS: f64 = 3.0;
+
 /// 后台线程：轮询前台窗口，状态或目标变化时平滑切亮度
 pub fn monitor_loop(shared: Arc<Shared>) {
     let mut last_state: Option<bool> = None;
     let mut last_target: Option<i32> = None;
     let mut fail_logged = false;
+    let mut leave_since: Option<Instant> = None;
 
     while !shared.stop.load(Ordering::SeqCst) {
         {
@@ -97,10 +101,20 @@ pub fn monitor_loop(shared: Arc<Shared>) {
 
             if cfg.auto_enabled {
                 let target = if in_game { cfg.bright_game } else { cfg.bright_idle };
-                if Some(in_game) != last_state
-                    || Some(target) != last_target
-                    || shared.force_apply.load(Ordering::SeqCst)
-                {
+                let force = shared.force_apply.load(Ordering::SeqCst);
+                let state_changed = Some(in_game) != last_state;
+                let target_changed = Some(target) != last_target;
+                let mut apply = state_changed || target_changed || force;
+                if apply && !in_game && state_changed && !target_changed && !force && last_state == Some(true) {
+                    // 游戏 → 平时：先确认非游戏状态连续保持 LEAVE_HOLD_SECONDS 秒，
+                    // 避免全屏程序弹出控制条或别的窗口短暂抢前台时亮度掉下去又弹回来
+                    let since = *leave_since.get_or_insert_with(Instant::now);
+                    apply = since.elapsed().as_secs_f64() >= LEAVE_HOLD_SECONDS;
+                }
+                if in_game || !state_changed {
+                    leave_since = None;
+                }
+                if apply {
                     let ok = ddc.monitor.transition(target, cfg.fade_seconds);
                     shared.supported.store(ddc.monitor.supported, Ordering::SeqCst);
                     if ok {
@@ -124,6 +138,7 @@ pub fn monitor_loop(shared: Arc<Shared>) {
             } else {
                 last_state = Some(in_game);
                 last_target = None;
+                leave_since = None;
                 shared.force_apply.store(false, Ordering::SeqCst);
                 fail_logged = false; // 重新开启自动切换后，若仍写不进亮度要再提示一次
             }

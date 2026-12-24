@@ -47,21 +47,12 @@ pub fn is_fullscreen_excluded(lower_name: &str, extra: &HashSet<String>) -> bool
     is_excluded_fullscreen(lower_name) || extra.contains(lower_name)
 }
 
-/// 返回 (进程名小写, hwnd)；拿不到进程名时进程名为 None
-pub fn foreground_process() -> (Option<String>, HWND) {
+/// 按 PID 取进程名（小写 exe 文件名）；拿不到返回 None
+fn process_name_of_pid(pid: u32) -> Option<String> {
     unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd == 0 {
-            return (None, 0);
-        }
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == 0 {
-            return (None, hwnd);
-        }
         let h = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
         if h == 0 {
-            return (None, hwnd);
+            return None;
         }
         let mut buf = [0u16; 1024];
         let mut size: u32 = buf.len() as u32;
@@ -74,10 +65,26 @@ pub fn foreground_process() -> (Option<String>, HWND) {
                 .next()
                 .unwrap_or("")
                 .to_lowercase();
-            (Some(name), hwnd)
+            Some(name)
         } else {
-            (None, hwnd)
+            None
         }
+    }
+}
+
+/// 返回 (进程名小写, hwnd)；拿不到进程名时进程名为 None
+pub fn foreground_process() -> (Option<String>, HWND) {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd == 0 {
+            return (None, 0);
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return (None, hwnd);
+        }
+        (process_name_of_pid(pid), hwnd)
     }
 }
 
@@ -94,6 +101,43 @@ pub fn is_fullscreen(hwnd: HWND) -> bool {
         let sh = GetSystemMetrics(SM_CYSCREEN);
         rect.left <= 0 && rect.top <= 0 && rect.right >= sw && rect.bottom >= sh
     }
+}
+
+struct FsSearch<'a> {
+    pid: u32,
+    name: &'a str,
+    found: bool,
+}
+
+unsafe extern "system" fn fullscreen_window_cb(hwnd: HWND, lparam: LPARAM) -> i32 {
+    let s = &mut *(lparam as *mut FsSearch);
+    if s.found {
+        return 0;
+    }
+    if IsWindowVisible(hwnd) == 0 || !is_fullscreen(hwnd) {
+        return 1;
+    }
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == s.pid || process_name_of_pid(pid).as_deref() == Some(s.name) {
+        s.found = true;
+        return 0;
+    }
+    1
+}
+
+/// 判断该进程（同 PID 或同 exe 名的多进程）是否拥有可见的全屏顶层窗口。
+/// 全屏程序弹出不满屏的浮层/控制条抢走前台时，主全屏窗口仍属于它，借此不会误判成退出游戏。
+pub fn has_fullscreen_window(pid: u32, lower_name: &str) -> bool {
+    let mut s = FsSearch {
+        pid,
+        name: lower_name,
+        found: false,
+    };
+    unsafe {
+        EnumWindows(Some(fullscreen_window_cb), &mut s as *mut FsSearch as LPARAM);
+    }
+    s.found
 }
 
 fn reg_string(root: HKEY, subkey: &str, name: &str) -> Option<String> {
@@ -277,8 +321,21 @@ pub fn detect_game(
         Some(p) => is_fullscreen_excluded(p, extra_exclude),
         None => false,
     };
-    if fullscreen_as_game && !excluded && is_fullscreen(hwnd) {
-        return (true, proc, "全屏窗口");
+    if fullscreen_as_game && !excluded {
+        if is_fullscreen(hwnd) {
+            return (true, proc, "全屏窗口");
+        }
+        // 前台窗口本身不满屏时（如全屏程序弹出的控制条、选集浮层），
+        // 只要它所属进程仍有可见的全屏窗口，就仍按全屏窗口处理
+        if let Some(p) = &proc {
+            let mut pid: u32 = 0;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut pid);
+            }
+            if pid != 0 && has_fullscreen_window(pid, p) {
+                return (true, proc, "全屏窗口");
+            }
+        }
     }
     (false, proc, "非游戏")
 }

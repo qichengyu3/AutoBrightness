@@ -249,6 +249,7 @@ pub struct NOTIFYICONDATAW {
 }
 
 pub type MONITORENUMPROC = unsafe extern "system" fn(HMONITOR, HDC, *mut RECT, LPARAM) -> i32;
+pub type ENUMWINDOWSPROC = unsafe extern "system" fn(HWND, LPARAM) -> i32;
 
 pub type HWINEVENTHOOK = isize;
 pub type WINPROCEX = unsafe extern "system" fn(HWINEVENTHOOK, u32, HWND, i32, i32, u32, u32);
@@ -263,6 +264,8 @@ pub const CHILDID_SELF: i32 = 0;
 #[link(name = "user32")]
 extern "system" {
     pub fn GetForegroundWindow() -> HWND;
+    pub fn EnumWindows(cb: Option<ENUMWINDOWSPROC>, lparam: LPARAM) -> i32;
+    pub fn IsWindowVisible(hwnd: HWND) -> i32;
     pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
     pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
     pub fn GetSystemMetrics(index: i32) -> i32;
