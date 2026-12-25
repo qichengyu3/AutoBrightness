@@ -88,6 +88,17 @@ pub fn foreground_process() -> (Option<String>, HWND) {
     }
 }
 
+/// 判定窗口矩形是否覆盖目标显示器矩形（支持主屏及多屏负坐标/偏移坐标）
+pub fn rect_covers_monitor(win_rect: RECT, mon_rect: RECT) -> bool {
+    if mon_rect.right <= mon_rect.left || mon_rect.bottom <= mon_rect.top {
+        return false;
+    }
+    win_rect.left <= mon_rect.left
+        && win_rect.top <= mon_rect.top
+        && win_rect.right >= mon_rect.right
+        && win_rect.bottom >= mon_rect.bottom
+}
+
 pub fn is_fullscreen(hwnd: HWND) -> bool {
     if hwnd == 0 {
         return false;
@@ -97,9 +108,22 @@ pub fn is_fullscreen(hwnd: HWND) -> bool {
         if GetWindowRect(hwnd, &mut rect) == 0 {
             return false;
         }
-        let sw = GetSystemMetrics(SM_CXSCREEN);
-        let sh = GetSystemMetrics(SM_CYSCREEN);
-        rect.left <= 0 && rect.top <= 0 && rect.right >= sw && rect.bottom >= sh
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if hmon != 0 {
+            let mut mi: MONITORINFOEXW = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(hmon, &mut mi) != 0 {
+                return rect_covers_monitor(rect, mi.rcMonitor);
+            }
+        }
+        // 获取所在显示器信息失败时回退原主屏度量
+        let mon_rect = RECT {
+            left: 0,
+            top: 0,
+            right: GetSystemMetrics(SM_CXSCREEN),
+            bottom: GetSystemMetrics(SM_CYSCREEN),
+        };
+        rect_covers_monitor(rect, mon_rect)
     }
 }
 
@@ -272,7 +296,7 @@ pub fn parse_name_list(text: &str) -> HashSet<String> {
 
 /// 手动游戏名单 games.txt：一行一个 exe 文件名（不带 .exe 也行）
 pub fn load_manual_games() -> HashSet<String> {
-    let path = logger::base_dir().join("games.txt");
+    let path = logger::resolve_read_path("games.txt");
     match fs::read_to_string(&path) {
         Ok(text) => parse_name_list(&text),
         Err(_) => HashSet::new(),
@@ -281,22 +305,32 @@ pub fn load_manual_games() -> HashSet<String> {
 
 /// 自定义全屏排除名单 exclude.txt（不改代码就能把误判的软件拉黑）
 pub fn exclude_file_path() -> std::path::PathBuf {
-    logger::base_dir().join("exclude.txt")
+    logger::data_dir().join("exclude.txt")
 }
 
 pub const EXCLUDE_TEMPLATE: &str = "# 全屏也不算游戏的程序：一行一个 exe 文件名（不区分大小写，可不带 .exe）\n# 例：\n# gameoverlayui\n# notepad\n";
 
 pub fn load_exclude_list() -> HashSet<String> {
-    match fs::read_to_string(exclude_file_path()) {
+    match fs::read_to_string(logger::resolve_read_path("exclude.txt")) {
         Ok(text) => parse_name_list(&text),
         Err(_) => HashSet::new(),
     }
 }
 
-/// 确保 exclude.txt 存在（不存在时写一个带注释的模板，方便用户直接编辑）
+/// 确保 exclude.txt 存在（不存在时优先复制只读目录模板，否则写默认模板，方便用户直接编辑）
 pub fn ensure_exclude_file() {
     let path = exclude_file_path();
     if !path.exists() {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let base_file = logger::base_dir().join("exclude.txt");
+        if base_file != path && base_file.exists() {
+            if let Ok(content) = fs::read_to_string(&base_file) {
+                let _ = fs::write(&path, content);
+                return;
+            }
+        }
         let _ = fs::write(&path, EXCLUDE_TEMPLATE);
     }
 }
@@ -404,5 +438,56 @@ mod tests {
 }"#;
         let paths = parse_library_paths(vdf);
         assert_eq!(paths, vec![r"C:\Program Files (x86)\Steam", r"D:\SteamLibrary"]);
+    }
+
+    #[test]
+    fn rect_covers_monitor_multi_display() {
+        // 主屏 (0, 0, 1920, 1080)
+        let primary = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        assert!(rect_covers_monitor(
+            RECT { left: 0, top: 0, right: 1920, bottom: 1080 },
+            primary
+        ));
+        assert!(rect_covers_monitor(
+            RECT { left: -8, top: -8, right: 1928, bottom: 1088 },
+            primary
+        ));
+        // 主屏非全屏窗口
+        assert!(!rect_covers_monitor(
+            RECT { left: 100, top: 100, right: 1820, bottom: 980 },
+            primary
+        ));
+        assert!(!rect_covers_monitor(
+            RECT { left: 0, top: 0, right: 1920, bottom: 1040 },
+            primary
+        ));
+
+        // 左侧副屏（负坐标）
+        let left_mon = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        assert!(rect_covers_monitor(
+            RECT { left: -1920, top: 0, right: 0, bottom: 1080 },
+            left_mon
+        ));
+        assert!(!rect_covers_monitor(
+            RECT { left: -1900, top: 0, right: 0, bottom: 1080 },
+            left_mon
+        ));
+
+        // 右侧偏移副屏（正偏移 + 纵向负偏移）
+        let right_mon = RECT { left: 2560, top: -200, right: 4480, bottom: 880 };
+        assert!(rect_covers_monitor(
+            RECT { left: 2560, top: -200, right: 4480, bottom: 880 },
+            right_mon
+        ));
+        assert!(!rect_covers_monitor(
+            RECT { left: 2560, top: -100, right: 4480, bottom: 880 },
+            right_mon
+        ));
+
+        // 无效显示器矩形
+        assert!(!rect_covers_monitor(
+            primary,
+            RECT { left: 0, top: 0, right: 0, bottom: 0 }
+        ));
     }
 }

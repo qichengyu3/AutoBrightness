@@ -58,7 +58,7 @@ pub fn py_round(x: f64) -> f64 {
 }
 
 pub fn config_path() -> PathBuf {
-    logger::base_dir().join("config.json")
+    logger::data_dir().join("config.json")
 }
 
 fn num(obj: &serde_json::Map<String, Value>, key: &str, lo: f64, hi: f64, step: Option<f64>, default: f64) -> f64 {
@@ -82,7 +82,7 @@ fn num(obj: &serde_json::Map<String, Value>, key: &str, lo: f64, hi: f64, step: 
 /// 旧版本配置里的 `monitor` 等多屏字段会被忽略，保存时不再写出。
 pub fn load_config() -> Config {
     let mut cfg = Config::default();
-    let data: Value = match std::fs::read_to_string(config_path())
+    let data: Value = match std::fs::read_to_string(logger::resolve_read_path("config.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
     {
@@ -123,6 +123,9 @@ pub fn save_config(cfg: &Config) {
     tmp_name.push(".tmp");
     let tmp = PathBuf::from(tmp_name);
     let result = (|| -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         let text = serde_json::to_string_pretty(cfg).map_err(io::Error::other)?;
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, &path)?;

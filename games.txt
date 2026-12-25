@@ -3,5 +3,3 @@
 # 例如：
 witcher3.exe
 
-
-AI生成

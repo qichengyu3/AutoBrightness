@@ -28,6 +28,7 @@ pub const SM_CXSCREEN: i32 = 0;
 pub const SM_CYSCREEN: i32 = 1;
 pub const SM_CXICON: i32 = 11;
 pub const SM_CXSMICON: i32 = 49;
+pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
 pub const WM_NULL: u32 = 0x0000;
 pub const WM_DESTROY: u32 = 0x0002;
@@ -47,6 +48,7 @@ pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_RBUTTONUP: u32 = 0x0205;
+pub const WM_CAPTURECHANGED: u32 = 0x0215;
 pub const WM_CONTEXTMENU: u32 = 0x007B;
 pub const WM_APP_TRAY: u32 = 0x8000 + 1;
 pub const WM_DPICHANGED: u32 = 0x02E0;
@@ -276,6 +278,7 @@ extern "system" {
         lparam: LPARAM,
     ) -> i32;
     pub fn GetMonitorInfoW(hmon: HMONITOR, info: *mut MONITORINFOEXW) -> i32;
+    pub fn MonitorFromWindow(hwnd: HWND, flags: u32) -> HMONITOR;
 
     pub fn RegisterClassExW(wc: *const WNDCLASSEXW) -> u16;
     pub fn CreateWindowExW(
@@ -340,6 +343,8 @@ extern "system" {
     pub fn DestroyMenu(menu: HMENU) -> i32;
     pub fn GetCursorPos(pt: *mut POINT) -> i32;
     pub fn PostMessageW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> i32;
+    pub fn SetCapture(hwnd: HWND) -> HWND;
+    pub fn ReleaseCapture() -> i32;
     pub fn SetCursor(cur: HCURSOR) -> HCURSOR;
     pub fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
     pub fn GetDpiForSystem() -> u32;

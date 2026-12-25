@@ -99,6 +99,23 @@ fn should_apply(
     true
 }
 
+/// 防抖等待保底时长，避免剩余时间为 0 时高频自旋
+const MIN_DEBOUNCE_WAIT_MS: u64 = 50;
+
+/// 计算本轮监控循环的等待时长（纯函数，便于单测）。
+/// 当处于「游戏 → 平时」防抖计时（`leave_elapsed.is_some()`）时，
+/// 将等待时长缩短为 `min(poll_interval, remaining_hold)`（保底 50ms）。
+fn next_wait_timeout(poll_interval_secs: f64, leave_elapsed: Option<Duration>) -> Duration {
+    let poll = Duration::from_secs_f64(poll_interval_secs.max(0.5));
+    let Some(elapsed) = leave_elapsed else {
+        return poll;
+    };
+    let hold = Duration::from_secs_f64(LEAVE_HOLD_SECONDS);
+    let remaining = hold.saturating_sub(elapsed);
+    let min_wait = Duration::from_millis(MIN_DEBOUNCE_WAIT_MS);
+    poll.min(remaining.max(min_wait))
+}
+
 /// 后台线程：轮询前台窗口，状态或目标变化时平滑切亮度
 pub fn monitor_loop(shared: Arc<Shared>) {
     let own_name = std::env::current_exe()
@@ -114,70 +131,77 @@ pub fn monitor_loop(shared: Arc<Shared>) {
     let mut last_detect: Option<(bool, Option<String>, &'static str)> = None;
 
     while !shared.stop.load(Ordering::SeqCst) {
-        {
-            let mut ddc = shared.ddc.lock().unwrap();
-            if shared.stop.load(Ordering::SeqCst) {
-                break;
-            }
-
-            let cfg = shared.cfg.lock().unwrap().clone();
-            let (in_game, proc, why) = {
-                let set = shared.game_set.read().unwrap();
-                let ex = shared.exclude_set.read().unwrap();
-                let (ig, pr, wh) = detect_game(&set, cfg.fullscreen_as_game, &ex);
-                if pr.as_deref() == Some(own_name.as_str()) {
-                    last_detect.clone().unwrap_or((false, pr, "自身窗口"))
-                } else {
-                    last_detect = Some((ig, pr.clone(), wh));
-                    (ig, pr, wh)
-                }
-            };
-            shared.in_game.store(in_game, Ordering::SeqCst);
-            *shared.proc_name.lock().unwrap() = proc.clone().unwrap_or_default();
-            *shared.why.lock().unwrap() = why.to_string();
-
-            if cfg.auto_enabled {
-                let target = if in_game { cfg.bright_game } else { cfg.bright_idle };
-                let force = shared.force_apply.load(Ordering::SeqCst);
-                let state_changed = Some(in_game) != last_state;
-                if in_game || !state_changed {
-                    leave_since = None;
-                }
-                // 刚开始「游戏 → 平时」的切换：记下开始时间，等满防抖时长再放行
-                if !in_game && state_changed && last_state == Some(true) && !force && leave_since.is_none() {
-                    leave_since = Some(Instant::now());
-                }
-                let leave_for = leave_since.map(|t| t.elapsed());
-                if should_apply(in_game, last_state, target, last_target, force, leave_for) {
-                    let ok = ddc.monitor.transition(target, cfg.fade_seconds);
-                    shared.supported.store(ddc.monitor.supported, Ordering::SeqCst);
-                    if ok {
-                        last_state = Some(in_game);
-                        last_target = Some(target);
-                        *shared.current.lock().unwrap() = Some(target);
-                        shared.force_apply.store(false, Ordering::SeqCst);
-                        fail_logged = false;
-                        logger::info(format!(
-                            "{} -> 亮度 {}% ({}, {})",
-                            if in_game { "游戏" } else { "平时" },
-                            target,
-                            proc.as_deref().unwrap_or("None"),
-                            why
-                        ));
-                    } else if !fail_logged {
-                        fail_logged = true;
-                        logger::warn("设置亮度失败（该显示器可能不支持 DDC/CI），后续静默重试");
-                    }
-                }
+        let cfg = shared.cfg.lock().unwrap().clone();
+        let (in_game, proc, why) = {
+            let set = shared.game_set.read().unwrap();
+            let ex = shared.exclude_set.read().unwrap();
+            let (ig, pr, wh) = detect_game(&set, cfg.fullscreen_as_game, &ex);
+            if pr.as_deref() == Some(own_name.as_str()) {
+                last_detect.clone().unwrap_or((false, pr, "自身窗口"))
             } else {
-                last_state = Some(in_game);
-                last_target = None;
-                leave_since = None;
-                shared.force_apply.store(false, Ordering::SeqCst);
-                fail_logged = false; // 重新开启自动切换后，若仍写不进亮度要再提示一次
+                last_detect = Some((ig, pr.clone(), wh));
+                (ig, pr, wh)
             }
+        };
+        if shared.stop.load(Ordering::SeqCst) {
+            break;
         }
-        let timeout = Duration::from_secs_f64(shared.cfg.lock().unwrap().poll_interval.max(0.5));
+        shared.in_game.store(in_game, Ordering::SeqCst);
+        *shared.proc_name.lock().unwrap() = proc.clone().unwrap_or_default();
+        *shared.why.lock().unwrap() = why.to_string();
+
+        if cfg.auto_enabled {
+            let target = if in_game { cfg.bright_game } else { cfg.bright_idle };
+            let force = shared.force_apply.load(Ordering::SeqCst);
+            let state_changed = Some(in_game) != last_state;
+            if in_game || !state_changed {
+                leave_since = None;
+            }
+            // 刚开始「游戏 → 平时」的切换：记下开始时间，等满防抖时长再放行
+            if !in_game && state_changed && last_state == Some(true) && !force && leave_since.is_none() {
+                leave_since = Some(Instant::now());
+            }
+            let leave_for = leave_since.map(|t| t.elapsed());
+            if should_apply(in_game, last_state, target, last_target, force, leave_for) {
+                // 仅在读写 DDC 时持有 shared.ddc 锁，避免在 detect_game 期间阻塞手动调光或产生锁顺序风险
+                let (ok, supported) = {
+                    let mut ddc = shared.ddc.lock().unwrap();
+                    if shared.stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let ok = ddc.monitor.transition(target, cfg.fade_seconds);
+                    (ok, ddc.monitor.supported)
+                };
+                shared.supported.store(supported, Ordering::SeqCst);
+                if ok {
+                    last_state = Some(in_game);
+                    last_target = Some(target);
+                    leave_since = None;
+                    *shared.current.lock().unwrap() = Some(target);
+                    shared.force_apply.store(false, Ordering::SeqCst);
+                    fail_logged = false;
+                    logger::info(format!(
+                        "{} -> 亮度 {}% ({}, {})",
+                        if in_game { "游戏" } else { "平时" },
+                        target,
+                        proc.as_deref().unwrap_or("None"),
+                        why
+                    ));
+                } else if !fail_logged {
+                    fail_logged = true;
+                    logger::warn("设置亮度失败（该显示器可能不支持 DDC/CI），后续静默重试");
+                }
+            }
+        } else {
+            last_state = Some(in_game);
+            last_target = None;
+            leave_since = None;
+            shared.force_apply.store(false, Ordering::SeqCst);
+            fail_logged = false; // 重新开启自动切换后，若仍写不进亮度要再提示一次
+        }
+
+        let poll_interval = shared.cfg.lock().unwrap().poll_interval;
+        let timeout = next_wait_timeout(poll_interval, leave_since.map(|t| t.elapsed()));
         shared.wake.wait_timeout(timeout);
     }
 }
@@ -268,5 +292,32 @@ mod tests {
         assert!(should_apply(true, Some(true), 58, Some(42), false, None));
         // 什么都没变：不切
         assert!(!should_apply(false, Some(false), 1, Some(1), false, None));
+    }
+
+    #[test]
+    fn next_wait_timeout_respects_debounce_and_floor() {
+        // 未进入防抖：使用 poll_interval（最低 0.5s）
+        assert_eq!(next_wait_timeout(2.0, None), Duration::from_secs(2));
+        assert_eq!(next_wait_timeout(0.1, None), Duration::from_millis(500));
+
+        // 处于防抖中：剩余时间小于 poll_interval 时缩短等待
+        assert_eq!(
+            next_wait_timeout(5.0, Some(Duration::from_secs(1))),
+            Duration::from_secs(2)
+        );
+        // 处于防抖中：poll_interval 更短时保留 poll_interval
+        assert_eq!(
+            next_wait_timeout(1.0, Some(Duration::from_secs(1))),
+            Duration::from_secs(1)
+        );
+        // 剩余时间极短或已到期：保底 50ms
+        assert_eq!(
+            next_wait_timeout(2.0, Some(Duration::from_millis(2990))),
+            Duration::from_millis(50)
+        );
+        assert_eq!(
+            next_wait_timeout(2.0, Some(Duration::from_secs(4))),
+            Duration::from_millis(50)
+        );
     }
 }

@@ -594,7 +594,7 @@ impl App {
             manual: Slider::new(SliderKind::Manual, 268.0, 58.0, 330.0, 0.0, 100.0, 1.0, manual_init, 390.0),
             idle: Slider::new(SliderKind::Idle, 372.0, 126.0, 330.0, 0.0, 100.0, 1.0, cfg.bright_idle as f64, 390.0),
             game_s: Slider::new(SliderKind::Game, 408.0, 126.0, 330.0, 0.0, 100.0, 1.0, cfg.bright_game as f64, 390.0),
-            fade: Slider::new(SliderKind::Fade, 444.0, 126.0, 330.0, 0.0, 3.0, 0.1, cfg.fade_seconds, 390.0),
+            fade: Slider::new(SliderKind::Fade, 444.0, 126.0, 330.0, 0.0, 5.0, 0.1, cfg.fade_seconds, 390.0),
             auto_on: cfg.auto_enabled,
             autostart_on: config::is_autostart(),
             fullscreen_on: cfg.fullscreen_as_game,
@@ -888,6 +888,11 @@ impl App {
         for k in [SliderKind::Manual, SliderKind::Idle, SliderKind::Game, SliderKind::Fade] {
             if self.slider(k).hit(x, y) {
                 self.drag = Some(k);
+                if self.hwnd != 0 {
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                }
                 self.slider_mut(k).set_x(x);
                 self.invalidate();
                 return;
@@ -927,6 +932,11 @@ impl App {
 
     fn on_release(&mut self) {
         if let Some(k) = self.drag.take() {
+            if self.hwnd != 0 {
+                unsafe {
+                    ReleaseCapture();
+                }
+            }
             let v = self.slider(k).value;
             match k {
                 SliderKind::Manual => {
@@ -1370,6 +1380,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             app.on_release();
             0
         }
+        WM_CAPTURECHANGED => {
+            if app.drag.take().is_some() {
+                app.invalidate();
+            }
+            0
+        }
         WM_SETCURSOR => {
             if ((lp as u32) & 0xFFFF) == 1 && (app.hover || app.drag.is_some()) {
                 SetCursor(app.hand_cursor);
@@ -1387,6 +1403,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_CLOSE => {
             app.on_close();
+            0
+        }
+        WM_QUERYENDSESSION => 1,
+        WM_ENDSESSION => {
+            if wp != 0 {
+                app.quit_app();
+            }
             0
         }
         // 用户拖动窗口结束：记住位置
@@ -1811,13 +1834,15 @@ mod tests {
 
     #[test]
     fn slider_snap_and_hit() {
-        let s = Slider::new(SliderKind::Fade, 444.0, 126.0, 330.0, 0.0, 3.0, 0.1, 1.0, 390.0);
+        let s = Slider::new(SliderKind::Fade, 444.0, 126.0, 330.0, 0.0, 5.0, 0.1, 1.0, 390.0);
         assert_eq!(s.value, 1.0);
-        let mut s2 = Slider::new(SliderKind::Fade, 444.0, 126.0, 330.0, 0.0, 3.0, 0.1, 1.0, 390.0);
+        let mut s2 = Slider::new(SliderKind::Fade, 444.0, 126.0, 330.0, 0.0, 5.0, 0.1, 1.0, 390.0);
         s2.set_value(1.26);
         assert!((s2.value - 1.3).abs() < 1e-9);
+        s2.set_value(4.6);
+        assert!((s2.value - 4.6).abs() < 1e-9);
         s2.set_value(99.0);
-        assert_eq!(s2.value, 3.0);
+        assert_eq!(s2.value, 5.0);
         assert!(s.hit(126.0, 444.0));
         assert!(s.hit(112.0, 460.0));
         assert!(!s.hit(100.0, 444.0));
@@ -1827,7 +1852,7 @@ mod tests {
     fn slider_format() {
         let s = Slider::new(SliderKind::Idle, 372.0, 126.0, 330.0, 0.0, 100.0, 1.0, 14.0, 390.0);
         assert_eq!(s.fmt_val(), "14%");
-        let f = Slider::new(SliderKind::Fade, 444.0, 126.0, 330.0, 0.0, 3.0, 0.1, 1.0, 390.0);
+        let f = Slider::new(SliderKind::Fade, 444.0, 126.0, 330.0, 0.0, 5.0, 0.1, 1.0, 390.0);
         assert_eq!(f.fmt_val(), "1.0s");
     }
 

@@ -210,6 +210,7 @@ impl DisplayMonitor {
                             self.set(pct);
                             written = Some(pct);
                         }
+                        std::thread::sleep(std::time::Duration::from_millis(12));
                     }
                 }
             }
