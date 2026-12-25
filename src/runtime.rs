@@ -1,5 +1,5 @@
 //! 跨线程共享状态、监控线程与手动亮度工作线程（单屏版：只控制主显示器）
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -56,6 +56,8 @@ pub struct ManualReq {
     pub pct: i32,
     /// true = 托盘滚轮即时调光（0 秒渐变，不做 250ms 回读校验）；false = 面板滑块平滑过渡
     pub immediate: bool,
+    /// 请求代际号：与 `Shared::manual_gen` 比对，确保旧渐变能被新拖动即时打断且绝不回写旧值
+    pub gen: u64,
 }
 
 pub struct Shared {
@@ -78,6 +80,7 @@ pub struct Shared {
     /// 收到显示变化 / 休眠唤醒事件时置位，由监控线程重建 DDC 物理监视器句柄
     pub ddc_reopen: AtomicBool,
     pub manual_slot: Mutex<Option<ManualReq>>,
+    pub manual_gen: AtomicU64,
     pub manual_cv: Condvar,
 }
 
@@ -260,16 +263,29 @@ pub fn manual_worker(shared: Arc<Shared>) {
         let Some(req) = pct else {
             continue;
         };
+        if shared.manual_gen.load(Ordering::SeqCst) != req.gen {
+            continue;
+        }
         let mut ddc = shared.ddc.lock().unwrap();
         if shared.stop.load(Ordering::SeqCst) {
             return;
+        }
+        if shared.manual_gen.load(Ordering::SeqCst) != req.gen {
+            continue;
         }
         let ok = if req.immediate {
             ddc.monitor.set_immediate(req.pct)
         } else {
             let fade = shared.cfg.lock().unwrap().fade_seconds;
-            ddc.monitor.transition(req.pct, fade)
+            ddc.monitor.transition_cancellable(req.pct, fade, || {
+                shared.stop.load(Ordering::SeqCst)
+                    || shared.manual_gen.load(Ordering::SeqCst) != req.gen
+            })
         };
+        // 若执行期间已被新操作取代或正在退出，绝不用旧值覆盖 shared.current
+        if shared.stop.load(Ordering::SeqCst) || shared.manual_gen.load(Ordering::SeqCst) != req.gen {
+            continue;
+        }
         if ok {
             shared.supported.store(ddc.monitor.supported, Ordering::SeqCst);
             *shared.current.lock().unwrap() = Some(req.pct);

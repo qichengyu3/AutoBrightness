@@ -240,9 +240,23 @@ impl DisplayMonitor {
     /// 从当前亮度平滑渐变到 target：时间驱动 + smoothstep 缓入缓出；
     /// 无论是否走渐变，最后都会做一次写入回读校验
     pub fn transition(&mut self, target: i32, fade_seconds: f64) -> bool {
+        self.transition_cancellable(target, fade_seconds, || false)
+    }
+
+    /// 可中断平滑渐变：每步检查 `is_cancelled()`，一旦被新请求或退出信号打断立即返回 false
+    pub fn transition_cancellable<F>(&mut self, target: i32, fade_seconds: f64, is_cancelled: F) -> bool
+    where
+        F: Fn() -> bool,
+    {
+        if is_cancelled() {
+            return false;
+        }
         let target = target.clamp(0, 100);
         if self.get().is_none() {
             let _ = self.reopen_if_needed(false);
+        }
+        if is_cancelled() {
+            return false;
         }
         if let Some((cur_val, mn, mx)) = self.get() {
             if fade_seconds > 0.0 && mx > mn {
@@ -255,6 +269,9 @@ impl DisplayMonitor {
                     let t0 = Instant::now();
                     let mut written: Option<i32> = None;
                     loop {
+                        if is_cancelled() {
+                            return false;
+                        }
                         let el = t0.elapsed().as_secs_f64() / duration;
                         if el >= 1.0 {
                             break;
@@ -270,7 +287,13 @@ impl DisplayMonitor {
                 }
             }
         }
+        if is_cancelled() {
+            return false;
+        }
         if !self.set(target) {
+            return false;
+        }
+        if is_cancelled() {
             return false;
         }
         self.verify_target(target)

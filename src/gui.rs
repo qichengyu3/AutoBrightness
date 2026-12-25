@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::thread;
 
@@ -897,6 +897,10 @@ impl App {
         for k in [SliderKind::Manual, SliderKind::Idle, SliderKind::Game, SliderKind::Fade] {
             if self.slider(k).hit(x, y) {
                 self.drag = Some(k);
+                if matches!(k, SliderKind::Manual) {
+                    // 开始新一轮手动拖动时立即打断尚未结束的旧渐变，防止旧值反写 UI
+                    self.shared.manual_gen.fetch_add(1, SeqCst);
+                }
                 if self.hwnd != 0 {
                     unsafe {
                         SetCapture(self.hwnd);
@@ -950,10 +954,12 @@ impl App {
             match k {
                 SliderKind::Manual => {
                     let pct = config::py_round(v) as i32;
+                    let gen = self.shared.manual_gen.fetch_add(1, SeqCst) + 1;
                     *self.shared.current.lock().unwrap() = Some(pct);
                     *self.shared.manual_slot.lock().unwrap() = Some(ManualReq {
                         pct,
                         immediate: false,
+                        gen,
                     });
                     self.shared.manual_cv.notify_one();
                 }
@@ -1229,9 +1235,11 @@ impl App {
             *c = Some(nv);
             nv
         };
+        let gen = self.shared.manual_gen.fetch_add(1, SeqCst) + 1;
         *self.shared.manual_slot.lock().unwrap() = Some(ManualReq {
             pct: new_val,
             immediate: true,
+            gen,
         });
         self.shared.manual_cv.notify_one();
         self.refresh();
@@ -1682,6 +1690,7 @@ pub fn run(minimized: bool) {
         force_apply: AtomicBool::new(false),
         ddc_reopen: AtomicBool::new(false),
         manual_slot: Mutex::new(None),
+        manual_gen: AtomicU64::new(0),
         manual_cv: Condvar::new(),
     });
 
