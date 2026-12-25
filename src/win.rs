@@ -56,6 +56,7 @@ pub const WM_POWERBROADCAST: u32 = 0x0218;
 pub const PBT_APMRESUMESUSPEND: usize = 0x0007;
 pub const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 pub const WM_APP_TRAY: u32 = 0x8000 + 1;
+pub const WM_APP_SHOW: u32 = 0x8000 + 2;
 pub const WM_DPICHANGED: u32 = 0x02E0;
 pub const WM_EXITSIZEMOVE: u32 = 0x0232;
 
@@ -332,6 +333,9 @@ extern "system" {
         flags: u32,
     ) -> i32;
     pub fn SetForegroundWindow(hwnd: HWND) -> i32;
+    pub fn AllowSetForegroundWindow(pid: u32) -> i32;
+    pub fn FindWindowW(class_name: *const u16, window_name: *const u16) -> HWND;
+    pub fn RegisterWindowMessageW(msg: *const u16) -> u32;
     pub fn IsIconic(hwnd: HWND) -> i32;
     pub fn SystemParametersInfoW(action: u32, param: u32, data: *mut c_void, winini: u32) -> i32;
     pub fn AdjustWindowRectEx(rect: *mut RECT, style: u32, menu: i32, exstyle: u32) -> i32;

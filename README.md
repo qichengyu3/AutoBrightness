@@ -8,7 +8,8 @@
 
 | 版本 | 日期 | 说明 |
 |---|---|---|
-| **v1.1.7**（最新） | 2026-12-25 | 精准游戏判定：过滤 Steam 非游戏工具目录（Blender / OBS 等）；确立 `games.txt > exclude.txt > Steam` 优先级；默认关闭全屏兜底，并加固主屏真全屏判定与常见国产软件排除名单；息屏/休眠/热插拔自动重建 DDC 句柄；托盘滚轮即时调光。下载：[v1.1.7 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.7) |
+| **v1.1.8**（最新） | 2026-12-25 | 二次启动直接唤起已有窗口（`--minimized` 静默退出）；监听 `TaskbarCreated` 在任务栏/Explorer 重启后自动重建托盘图标。下载：[v1.1.8 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.8) |
+| v1.1.7 | 2026-12-25 | 精准游戏判定：过滤 Steam 非游戏工具目录（Blender / OBS 等）；确立 `games.txt > exclude.txt > Steam` 优先级；默认关闭全屏兜底，并加固主屏真全屏判定与常见国产软件排除名单；息屏/休眠/热插拔自动重建 DDC 句柄；托盘滚轮即时调光。下载：[v1.1.7 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.7) |
 | v1.1.6 | 2026-12-25 | 修复多屏全屏判定、DDC 渐变忙等、防抖等待精度与锁粒度；统一只读目录回退至 `%LOCALAPPDATA%\AutoBrightness`；补齐滑块拖动鼠标捕获与关机恢复亮度；`fade` 滑块上限对齐 5.0s；清理 `games.txt` 冗余行。下载：[v1.1.6 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.6) |
 | v1.1.5 | 2026-12-24 | 修复任务栏/exe 图标显示系统默认图标（`rc.exe` 遇中文路径失败，现改为相对路径嵌入）；修复在缩放不同的副屏上启动时窗口偏大（按窗口实际所在显示器 DPI 定尺寸）。下载：[v1.1.5 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.5) |
 | v1.1.4 | 2026-12-24 | 修复 v1.1.3 退出游戏防抖实际不生效（状态切换被误判成改数值）；本软件自己的面板/托盘菜单抢前台时沿用上一次判定，不再导致亮度掉回平时。 |
@@ -18,7 +19,7 @@
 | v1.1.0 | 2026-12-22 | 熊猫主题界面：软件更名「花花自动亮度宝贝」；窗口背景改用坐姿抱竹熊猫照片（淡粉半透明遮罩 + 上下渐变，文字清晰）；左下角熊猫头像圆贴纸、顶部两枚爪印、右侧小竹子与爱心；「平时」改用 🐼 emoji；卡片半透明白、页脚避让。下载：[v1.1.0 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.0) |
 | v1.0.0 | 2026-12-22 | 首个开源版本（Apache-2.0）：Rust 原生单 exe；游戏/平时自动调光 + 渐变 + 回读校验；Steam 扫描 + `games.txt` + `exclude.txt` 自助排除 + 全屏开关；前台切换即时响应；三态托盘图标 + tooltip + 滚轮调亮度；计划任务开机自启；记住窗口位置；高 DPI 适配。下载：[v1.0.0 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.0.0) |
 
-> 每个版本的详细变更见 [CHANGELOG.md](CHANGELOG.md)；当前源码版本号由 `Cargo.toml` 的 `version` 管理（当前 `1.1.7`，窗口标题栏同步显示）。
+> 每个版本的详细变更见 [CHANGELOG.md](CHANGELOG.md)；当前源码版本号由 `Cargo.toml` 的 `version` 管理（当前 `1.1.8`，窗口标题栏同步显示）。
 
 ## 功能
 
@@ -31,7 +32,7 @@
 - **托盘增强**：tooltip 显示状态和亮度（如「花花自动亮度宝贝 · 平时 5%」）；图标按状态换色（平时默认粉、游戏金色、暂停灰色）；托盘图标上滚轮即时 ±5% 调亮度；右键菜单（打开面板 / 编辑排除名单 / 退出）
 - **开机自启动**：优先登记「登录时触发」的 Windows 计划任务（任务名 `AutoBrightness`，需一次 UAC 管理员确认），失败/取消时不动旧状态；兼容旧的 HKCU Run 键（切换成功会清掉旧值）
 - **记住窗口位置与关机保护**：拖动结束后自动保存到 `config.json` 的 `window_pos`，下次启动回到原位（若位置已不在任何显示器内则自动居中）；系统关机/注销时自动保存位置并恢复初始亮度
-- 点 X 隐藏到托盘；托盘左键打开面板；高 DPI（Per-Monitor V2）跨屏移动自动重排缩放、不裁切
+- 点 X 隐藏到托盘；托盘左键打开面板；二次启动自动唤起已有面板（`--minimized` 静默退出），任务栏重启自动重建托盘图标；高 DPI（Per-Monitor V2）跨屏移动自动重排缩放、不裁切
 - 配置 `config.json`、日志 `auto_brightness.log`（512KB×2 滚动）、`games.txt`、`exclude.txt` 优先存于 exe 同目录，目录不可写时统一回退至 `%LOCALAPPDATA%\AutoBrightness`
 
 ## 命令行

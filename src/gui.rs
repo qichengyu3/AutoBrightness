@@ -563,7 +563,9 @@ pub struct App {
     tray_tip: String,
     tray_added: bool,
     tray_ok: bool,
+    tray_enabled: bool,
     tray_notified: bool,
+    taskbar_created_msg: u32,
     quit_done: bool,
 }
 
@@ -586,6 +588,11 @@ impl App {
             names_line: String::new(),
             rescan_label: "重新扫描".to_string(),
         };
+        let taskbar_created_msg = unsafe {
+            let msg_name = wide("TaskbarCreated");
+            RegisterWindowMessageW(msg_name.as_ptr())
+        };
+        let tray_enabled = std::env::var_os("AUTOBRIGHTNESS_NO_TRAY").is_none();
         App {
             shared,
             hwnd: 0,
@@ -609,7 +616,9 @@ impl App {
             tray_tip: String::new(),
             tray_added: false,
             tray_ok: false,
+            tray_enabled,
             tray_notified: false,
+            taskbar_created_msg,
             quit_done: false,
         }
     }
@@ -1163,13 +1172,14 @@ impl App {
 
     fn tray_add(&mut self) {
         // 测试/降级开关：设置环境变量 AUTOBRIGHTNESS_NO_TRAY 可强制走无托盘分支
-        if std::env::var_os("AUTOBRIGHTNESS_NO_TRAY").is_some() {
+        if !self.tray_enabled {
             return;
         }
+        let (icon_idx, tip) = resolve_tray_state(self.tray_mode, &self.tray_tip);
         let mut nid = self.tray_nid(NIF_MESSAGE | NIF_ICON | NIF_TIP);
         nid.uCallbackMessage = WM_APP_TRAY;
-        nid.hIcon = self.tray_icons[0];
-        copy_wide(&mut nid.szTip, "花花自动亮度宝贝");
+        nid.hIcon = self.tray_icons[icon_idx];
+        copy_wide(&mut nid.szTip, tip);
         unsafe {
             if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
                 self.tray_added = true;
@@ -1179,6 +1189,8 @@ impl App {
                 vn.uTimeoutOrVersion = NOTIFYICON_VERSION_4;
                 Shell_NotifyIconW(NIM_SETVERSION, &vn);
             } else {
+                self.tray_added = false;
+                self.tray_ok = false;
                 logger::warn("初始化托盘失败，将退回普通窗口模式");
             }
         }
@@ -1429,6 +1441,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             app.on_tray(wp, lp);
             0
         }
+        WM_APP_SHOW => {
+            app.show_window();
+            0
+        }
         WM_DISPLAYCHANGE => {
             logger::info("收到 WM_DISPLAYCHANGE，标记重建 DDC 句柄");
             app.shared.ddc_reopen.store(true, SeqCst);
@@ -1474,6 +1490,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_DESTROY => {
             PostQuitMessage(0);
+            0
+        }
+        _ if app.taskbar_created_msg != 0 && msg == app.taskbar_created_msg => {
+            if app.tray_enabled {
+                app.tray_add();
+                if app.tray_ok {
+                    logger::info("检测到任务栏重启，已重建托盘图标");
+                }
+            }
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -1576,7 +1601,26 @@ pub fn run(minimized: bool) {
             SetLastError(0);
             let _hmutex = CreateMutexW(null_mut(), 0, name.as_ptr());
             if GetLastError() == ERROR_ALREADY_EXISTS {
-                message_box(0, "花花自动亮度宝贝已经在运行啦～", "花花自动亮度宝贝", MB_OK | MB_ICONINFORMATION);
+                if minimized {
+                    return;
+                }
+                let cls = wide("AutoBrightnessWidget");
+                let existing = FindWindowW(cls.as_ptr(), null());
+                if existing != 0 {
+                    let mut pid: u32 = 0;
+                    GetWindowThreadProcessId(existing, &mut pid);
+                    if pid != 0 {
+                        AllowSetForegroundWindow(pid);
+                    }
+                    PostMessageW(existing, WM_APP_SHOW, 0, 0);
+                } else {
+                    message_box(
+                        0,
+                        "花花自动亮度宝贝已经在运行啦～",
+                        "花花自动亮度宝贝",
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
                 return;
             }
         }
@@ -1845,9 +1889,45 @@ pub fn run(minimized: bool) {
     drop(app);
 }
 
+/// 根据当前已缓存的托盘状态解析重建/初始化托盘所需的图标索引与 tooltip
+fn resolve_tray_state(tray_mode: u8, tray_tip: &str) -> (usize, &str) {
+    let icon_idx = if tray_mode <= 2 { tray_mode as usize } else { 0 };
+    let tip = if tray_tip.is_empty() {
+        "花花自动亮度宝贝"
+    } else {
+        tray_tip
+    };
+    (icon_idx, tip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wm_app_messages_are_distinct() {
+        assert_ne!(WM_APP_SHOW, WM_APP_TRAY);
+        assert!(WM_APP_TRAY >= 0x8000);
+        assert!(WM_APP_SHOW >= 0x8000);
+    }
+
+    #[test]
+    fn register_taskbar_created_message_succeeds() {
+        let name = wide("TaskbarCreated");
+        let msg1 = unsafe { RegisterWindowMessageW(name.as_ptr()) };
+        let msg2 = unsafe { RegisterWindowMessageW(name.as_ptr()) };
+        assert!(msg1 >= 0xC000 && msg1 <= 0xFFFF);
+        assert_eq!(msg1, msg2);
+    }
+
+    #[test]
+    fn resolve_tray_state_preserves_mode_and_tip() {
+        assert_eq!(resolve_tray_state(255, ""), (0, "花花自动亮度宝贝"));
+        assert_eq!(resolve_tray_state(0, "平时 · 14%"), (0, "平时 · 14%"));
+        assert_eq!(resolve_tray_state(1, "游戏中 · 100%"), (1, "游戏中 · 100%"));
+        assert_eq!(resolve_tray_state(2, "已暂停"), (2, "已暂停"));
+        assert_eq!(resolve_tray_state(99, "fallback"), (0, "fallback"));
+    }
 
     #[test]
     fn notify_icon_size_matches_win64() {
