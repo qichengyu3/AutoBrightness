@@ -1980,4 +1980,27 @@ mod tests {
         assert_eq!(client_size_for_dpi(120), (525, 845));
         assert_eq!(client_size_for_dpi(144), (630, 1014));
     }
+
+    #[test]
+    fn stress_slider_extreme_coords_and_dpi() {
+        let mut s = Slider::new(SliderKind::Manual, 268.0, 58.0, 330.0, 0.0, 100.0, 1.0, 50.0, 390.0);
+        for x in (-5000..=5000).step_by(7) {
+            s.set_x(x as f64);
+            assert!((0.0..=100.0).contains(&s.value));
+            let px = s.pos_x();
+            assert!((58.0..=330.0).contains(&px));
+        }
+        // 极端左边界归零，验证负坐标 LPARAM 解码正确
+        let neg_lp: LPARAM = ((-120i16 as u16) as isize) | (((268i16 as u16) as isize) << 16);
+        let (lx, ly) = lparam_xy(neg_lp, 1.5);
+        assert!(lx < 0.0);
+        assert!((ly - 268.0 / 1.5).abs() < 1e-6);
+        s.set_x(lx);
+        assert_eq!(s.value, 0.0);
+
+        for dpi in [96u32, 120, 144, 168, 192, 240, 288] {
+            let (w, h) = client_size_for_dpi(dpi);
+            assert!(w >= 420 && h >= 676);
+        }
+    }
 }

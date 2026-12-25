@@ -78,14 +78,12 @@ fn num(obj: &serde_json::Map<String, Value>, key: &str, lo: f64, hi: f64, step: 
     }
 }
 
-/// 读取并严格校验配置：类型不对用默认值，数值越界自动夹紧。
+/// 解析配置 JSON（兼容 UTF-8 BOM）：类型不对用默认值，数值越界自动夹紧。
 /// 旧版本配置里的 `monitor` 等多屏字段会被忽略，保存时不再写出。
-pub fn load_config() -> Config {
+pub fn parse_config_str(text: &str) -> Config {
     let mut cfg = Config::default();
-    let data: Value = match std::fs::read_to_string(logger::resolve_read_path("config.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-    {
+    let cleaned = text.trim_start_matches('\u{feff}');
+    let data: Value = match serde_json::from_str::<Value>(cleaned).ok() {
         Some(v) => v,
         None => return cfg,
     };
@@ -114,6 +112,14 @@ pub fn load_config() -> Config {
         }
     }
     cfg
+}
+
+/// 读取并严格校验配置：类型不对用默认值，数值越界自动夹紧。
+pub fn load_config() -> Config {
+    match std::fs::read_to_string(logger::resolve_read_path("config.json")) {
+        Ok(s) => parse_config_str(&s),
+        Err(_) => Config::default(),
+    }
 }
 
 /// 保存配置：先写 .tmp 再原子替换
@@ -365,5 +371,34 @@ mod tests {
         assert_eq!(num(&m, "fade_seconds", 0.0, 5.0, Some(0.1), 1.0), 1.0);
         m.insert("bright_game".into(), serde_json::json!(true));
         assert_eq!(num(&m, "bright_game", 0.0, 100.0, Some(1.0), 50.0), 50.0);
+    }
+
+    #[test]
+    fn stress_parse_config_bom_and_malformed() {
+        let with_bom = "\u{feff}{\"bright_game\":42,\"bright_idle\":1,\"fullscreen_as_game\":false,\"fade_seconds\":2.5}";
+        let c = parse_config_str(with_bom);
+        assert_eq!(c.bright_game, 42);
+        assert_eq!(c.bright_idle, 1);
+        assert!(!c.fullscreen_as_game);
+        assert!((c.fade_seconds - 2.5).abs() < 1e-9);
+
+        let samples = [
+            "",
+            "\u{feff}",
+            "{broken json",
+            "[]",
+            "null",
+            "{\"bright_game\":-999,\"bright_idle\":999,\"fade_seconds\":-5,\"poll_interval\":9999}",
+            "{\"bright_game\":null,\"bright_idle\":\"abc\",\"fullscreen_as_game\":123}",
+        ];
+        for _ in 0..200 {
+            for s in samples {
+                let parsed = parse_config_str(s);
+                assert!((0..=100).contains(&parsed.bright_game));
+                assert!((0..=100).contains(&parsed.bright_idle));
+                assert!((0.0..=5.0).contains(&parsed.fade_seconds));
+                assert!((0.5..=60.0).contains(&parsed.poll_interval));
+            }
+        }
     }
 }

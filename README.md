@@ -8,7 +8,8 @@
 
 | 版本 | 日期 | 说明 |
 |---|---|---|
-| **v1.1.8**（最新） | 2026-12-25 | 二次启动直接唤起已有窗口（`--minimized` 静默退出）；监听 `TaskbarCreated` 在任务栏/Explorer 重启后自动重建托盘图标。下载：[v1.1.8 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.8) |
+| **v1.1.9**（最新） | 2026-12-25 | 修复手动亮度滑块快速重拉到 0% 后约 1 秒反弹（引入 `manual_gen` 代际号与可中断平滑渐变）；修复滑块松手后移鼠标仍跟随拖动（校验 `MK_LBUTTON` + `WM_NCLBUTTONUP`）；`config.json` 兼容 UTF-8 BOM；补充高并发/防抖/极端坐标压测。下载：[v1.1.9 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.9) |
+| v1.1.8 | 2026-12-25 | 二次启动直接唤起已有窗口（`--minimized` 静默退出）；监听 `TaskbarCreated` 在任务栏/Explorer 重启后自动重建托盘图标。下载：[v1.1.8 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.8) |
 | v1.1.7 | 2026-12-25 | 精准游戏判定：过滤 Steam 非游戏工具目录（Blender / OBS 等）；确立 `games.txt > exclude.txt > Steam` 优先级；默认关闭全屏兜底，并加固主屏真全屏判定与常见国产软件排除名单；息屏/休眠/热插拔自动重建 DDC 句柄；托盘滚轮即时调光。下载：[v1.1.7 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.7) |
 | v1.1.6 | 2026-12-25 | 修复多屏全屏判定、DDC 渐变忙等、防抖等待精度与锁粒度；统一只读目录回退至 `%LOCALAPPDATA%\AutoBrightness`；补齐滑块拖动鼠标捕获与关机恢复亮度；`fade` 滑块上限对齐 5.0s；清理 `games.txt` 冗余行。下载：[v1.1.6 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.6) |
 | v1.1.5 | 2026-12-24 | 修复任务栏/exe 图标显示系统默认图标（`rc.exe` 遇中文路径失败，现改为相对路径嵌入）；修复在缩放不同的副屏上启动时窗口偏大（按窗口实际所在显示器 DPI 定尺寸）。下载：[v1.1.5 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.5) |
@@ -19,7 +20,7 @@
 | v1.1.0 | 2026-12-22 | 熊猫主题界面：软件更名「花花自动亮度宝贝」；窗口背景改用坐姿抱竹熊猫照片（淡粉半透明遮罩 + 上下渐变，文字清晰）；左下角熊猫头像圆贴纸、顶部两枚爪印、右侧小竹子与爱心；「平时」改用 🐼 emoji；卡片半透明白、页脚避让。下载：[v1.1.0 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.0) |
 | v1.0.0 | 2026-12-22 | 首个开源版本（Apache-2.0）：Rust 原生单 exe；游戏/平时自动调光 + 渐变 + 回读校验；Steam 扫描 + `games.txt` + `exclude.txt` 自助排除 + 全屏开关；前台切换即时响应；三态托盘图标 + tooltip + 滚轮调亮度；计划任务开机自启；记住窗口位置；高 DPI 适配。下载：[v1.0.0 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.0.0) |
 
-> 每个版本的详细变更见 [CHANGELOG.md](CHANGELOG.md)；当前源码版本号由 `Cargo.toml` 的 `version` 管理（当前 `1.1.8`，窗口标题栏同步显示）。
+> 每个版本的详细变更见 [CHANGELOG.md](CHANGELOG.md)；当前源码版本号由 `Cargo.toml` 的 `version` 管理（当前 `1.1.9`，窗口标题栏同步显示）。
 
 ## 功能
 

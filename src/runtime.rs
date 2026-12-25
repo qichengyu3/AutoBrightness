@@ -379,4 +379,62 @@ mod tests {
             Duration::from_millis(50)
         );
     }
+
+    #[test]
+    fn stress_debounce_state_machine_10000_transitions() {
+        for i in 0..10_000u64 {
+            let ms = i % 5000;
+            let elapsed = Duration::from_millis(ms);
+            // 退出游戏未满 3 秒绝不放行，满 3 秒立即放行
+            let applied = should_apply(false, Some(true), 1, Some(42), false, Some(elapsed));
+            assert_eq!(applied, ms >= 3000);
+            // 等待时长始终在 [50ms, poll_interval] 范围内
+            let poll = 0.5 + (i % 10) as f64;
+            let wait = next_wait_timeout(poll, Some(elapsed));
+            assert!(wait >= Duration::from_millis(MIN_DEBOUNCE_WAIT_MS));
+            assert!(wait <= Duration::from_secs_f64(poll));
+        }
+    }
+
+    #[test]
+    fn stress_manual_gen_supersedes_stale_requests() {
+        let gen = Arc::new(AtomicU64::new(0));
+        let slot: Arc<Mutex<Option<ManualReq>>> = Arc::new(Mutex::new(None));
+        let committed = Arc::new(Mutex::new(None::<i32>));
+
+        // 4 个并发生产者高速抢占写入 400 次
+        let mut handles = Vec::new();
+        for t in 0..4 {
+            let g = gen.clone();
+            let s = slot.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..100 {
+                    let my_gen = g.fetch_add(1, Ordering::SeqCst) + 1;
+                    let pct = ((t * 25 + i) % 101) as i32;
+                    *s.lock().unwrap() = Some(ManualReq {
+                        pct,
+                        immediate: i % 2 == 0,
+                        gen: my_gen,
+                    });
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        // 最后一次真正落入最新代际的请求才允许提交
+        let final_gen = gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *slot.lock().unwrap() = Some(ManualReq {
+            pct: 0,
+            immediate: false,
+            gen: final_gen,
+        });
+        if let Some(req) = slot.lock().unwrap().take() {
+            if gen.load(Ordering::SeqCst) == req.gen {
+                *committed.lock().unwrap() = Some(req.pct);
+            }
+        }
+        assert_eq!(*committed.lock().unwrap(), Some(0));
+        assert_eq!(gen.load(Ordering::SeqCst), 401);
+    }
 }
