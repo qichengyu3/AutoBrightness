@@ -22,7 +22,35 @@ pub const EXCLUDE_FULLSCREEN: &[&str] = &[
     "utools.exe", "snipaste.exe", "pixpin.exe", "snippingtool.exe", "screenclippinghost.exe",
     "screensketch.exe", "sgtool.exe", "weixin.exe", "wechat.exe", "qq.exe", "tim.exe",
     "dingtalk.exe", "feishu.exe", "lark.exe",
+    // 视频 / 直播 / 剪辑 / 办公 / 会议 / 远程桌面 / 录屏等高频非游戏软件
+    "douyin.exe", "哔哩哔哩.exe", "clouddesktop-qml.exe", "jianyingpro.exe",
+    "wps.exe", "wpp.exe", "et.exe", "wpspdf.exe", "powerpnt.exe",
+    "wemeetapp.exe", "zoom.exe", "mstsc.exe", "todesk.exe", "sunloginclient.exe",
+    "obs64.exe",
 ];
+
+/// Steam steamapps/common 下的常见非游戏工具目录名（不区分大小写）
+pub const STEAM_NON_GAME_DIRS: &[&str] = &[
+    "wallpaper_engine",
+    "blender",
+    "obs studio",
+    "lossless scaling",
+    "soundpad",
+    "sharex",
+    "aseprite",
+    "borderless gaming",
+    "controller companion",
+    "displayfusion",
+    "steamvr",
+    "steamworks shared",
+    "vtube studio",
+];
+
+pub fn is_steam_non_game_dir(dir_name: &str) -> bool {
+    STEAM_NON_GAME_DIRS
+        .iter()
+        .any(|d| dir_name.eq_ignore_ascii_case(d))
+}
 
 /// 安装器 / 运行时 / 壁纸引擎组件之类的非游戏 exe 关键字（忽略大小写）
 const JUNK_TOKENS: &[&str] = &[
@@ -99,6 +127,26 @@ pub fn rect_covers_monitor(win_rect: RECT, mon_rect: RECT) -> bool {
         && win_rect.bottom >= mon_rect.bottom
 }
 
+/// 纯函数全屏判定逻辑（便于单测）：
+/// 1. 仅在窗口位于主屏（`is_primary == true`）时才可能为全屏（本软件只调主屏亮度，副屏不干扰）；
+/// 2. 排除带标题栏（WS_CAPTION）的普通最大化窗口；
+/// 3. 窗口矩形需覆盖显示器矩形。
+pub fn is_fullscreen_window_state(
+    win_rect: RECT,
+    mon_rect: RECT,
+    is_primary: bool,
+    is_zoomed: bool,
+    style: u32,
+) -> bool {
+    if !is_primary {
+        return false;
+    }
+    if is_zoomed && (style & WS_CAPTION) == WS_CAPTION {
+        return false;
+    }
+    rect_covers_monitor(win_rect, mon_rect)
+}
+
 pub fn is_fullscreen(hwnd: HWND) -> bool {
     if hwnd == 0 {
         return false;
@@ -108,12 +156,15 @@ pub fn is_fullscreen(hwnd: HWND) -> bool {
         if GetWindowRect(hwnd, &mut rect) == 0 {
             return false;
         }
+        let is_zoomed = IsZoomed(hwnd) != 0;
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         if hmon != 0 {
             let mut mi: MONITORINFOEXW = std::mem::zeroed();
             mi.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
             if GetMonitorInfoW(hmon, &mut mi) != 0 {
-                return rect_covers_monitor(rect, mi.rcMonitor);
+                let is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+                return is_fullscreen_window_state(rect, mi.rcMonitor, is_primary, is_zoomed, style);
             }
         }
         // 获取所在显示器信息失败时回退原主屏度量
@@ -123,7 +174,7 @@ pub fn is_fullscreen(hwnd: HWND) -> bool {
             right: GetSystemMetrics(SM_CXSCREEN),
             bottom: GetSystemMetrics(SM_CYSCREEN),
         };
-        rect_covers_monitor(rect, mon_rect)
+        is_fullscreen_window_state(rect, mon_rect, true, is_zoomed, style)
     }
 }
 
@@ -224,9 +275,9 @@ pub fn parse_library_paths(vdf: &str) -> Vec<String> {
 }
 
 fn collect_exes(dir: &Path, depth: u32, out: &mut HashSet<String>) {
-    // Wallpaper Engine 整个目录都是壁纸工具，不算游戏
+    // 跳过 Steam 库中常见的非游戏工具目录（如 Wallpaper Engine / Blender / OBS Studio 等）
     if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
-        if name.eq_ignore_ascii_case("wallpaper_engine") {
+        if is_steam_non_game_dir(name) {
             return;
         }
     }
@@ -333,6 +384,22 @@ pub fn ensure_exclude_file() {
         }
         let _ = fs::write(&path, EXCLUDE_TEMPLATE);
     }
+}
+
+/// 按严格优先级合并游戏名单：手动 games.txt > exclude.txt > Steam 扫描名单。
+/// 写入 exclude.txt 的进程可以拦截 Steam 误扫，而写入 games.txt 的进程始终生效。
+pub fn merge_game_lists(
+    steam: &HashSet<String>,
+    manual: &HashSet<String>,
+    exclude: &HashSet<String>,
+) -> HashSet<String> {
+    let mut out: HashSet<String> = steam
+        .iter()
+        .filter(|name| !exclude.contains(*name))
+        .cloned()
+        .collect();
+    out.extend(manual.iter().cloned());
+    out
 }
 
 /// 返回 (是否游戏, 进程名, 原因)
@@ -489,5 +556,132 @@ mod tests {
             primary,
             RECT { left: 0, top: 0, right: 0, bottom: 0 }
         ));
+    }
+
+    #[test]
+    fn steam_non_game_dir_filtered() {
+        for dir in [
+            "wallpaper_engine",
+            "Wallpaper_Engine",
+            "Blender",
+            "OBS Studio",
+            "Lossless Scaling",
+            "Soundpad",
+            "ShareX",
+            "Aseprite",
+        ] {
+            assert!(is_steam_non_game_dir(dir), "should skip {}", dir);
+        }
+        assert!(!is_steam_non_game_dir("Hades"));
+        assert!(!is_steam_non_game_dir("Elden Ring"));
+
+        // 在临时目录模拟 steamapps/common 结构验证 collect_exes 跳过非游戏工具目录
+        let root = std::env::temp_dir().join(format!(
+            "autobrightness_steam_filter_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let common = root.join("common");
+        for (dir, exe) in [
+            ("wallpaper_engine", "wallpaper64.exe"),
+            ("Blender", "blender.exe"),
+            ("OBS Studio", "obs64.exe"),
+            ("Lossless Scaling", "LosslessScaling.exe"),
+            ("Soundpad", "Soundpad.exe"),
+            ("ShareX", "ShareX.exe"),
+            ("Aseprite", "Aseprite.exe"),
+            ("Hades", "Hades.exe"),
+        ] {
+            let d = common.join(dir);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join(exe), b"").unwrap();
+        }
+        let mut out = HashSet::new();
+        collect_exes(&common, 0, &mut out);
+        let _ = fs::remove_dir_all(&root);
+
+        assert!(out.contains("hades.exe"));
+        assert!(!out.contains("blender.exe"));
+        assert!(!out.contains("obs64.exe"));
+        assert!(!out.contains("losslessscaling.exe"));
+        assert!(!out.contains("soundpad.exe"));
+        assert!(!out.contains("sharex.exe"));
+        assert!(!out.contains("aseprite.exe"));
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn game_list_priority_manual_over_exclude_over_steam() {
+        let steam = parse_name_list("hades\nblender\nobs64\nspecial_game\n");
+        let manual = parse_name_list("special_game\nmy_indie\n");
+        let exclude = parse_name_list("blender\nobs64\nspecial_game\nmy_indie\n");
+
+        let merged = merge_game_lists(&steam, &manual, &exclude);
+        // Steam 独有且未被排除：保留
+        assert!(merged.contains("hades.exe"));
+        // Steam 扫描到但写入 exclude.txt：被拦截
+        assert!(!merged.contains("blender.exe"));
+        assert!(!merged.contains("obs64.exe"));
+        // 写入 games.txt 的进程即使同时出现在 exclude.txt 也始终生效
+        assert!(merged.contains("special_game.exe"));
+        assert!(merged.contains("my_indie.exe"));
+    }
+
+    #[test]
+    fn fullscreen_primary_only_and_excludes_titled_maximized() {
+        let primary = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let secondary = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        let borderless_style = WS_VISIBLE;
+        let titled_style = WS_VISIBLE | WS_CAPTION;
+
+        // 主屏无边框全屏（未最大化或最大化无标题栏）：判定为全屏
+        assert!(is_fullscreen_window_state(primary, primary, true, false, borderless_style));
+        assert!(is_fullscreen_window_state(primary, primary, true, true, borderless_style));
+
+        // 副屏全屏：不干扰主屏，返回 false
+        assert!(!is_fullscreen_window_state(secondary, secondary, false, false, borderless_style));
+        assert!(!is_fullscreen_window_state(secondary, secondary, false, true, borderless_style));
+
+        // 主屏带标题栏（WS_CAPTION）的普通最大化窗口：排除，返回 false
+        assert!(!is_fullscreen_window_state(primary, primary, true, true, titled_style));
+        assert!(!is_fullscreen_window_state(
+            RECT { left: -8, top: -8, right: 1928, bottom: 1088 },
+            primary,
+            true,
+            true,
+            titled_style
+        ));
+
+        // 主屏未覆盖整屏的普通窗口：返回 false
+        assert!(!is_fullscreen_window_state(
+            RECT { left: 0, top: 0, right: 1920, bottom: 1040 },
+            primary,
+            true,
+            false,
+            borderless_style
+        ));
+    }
+
+    #[test]
+    fn exclude_fullscreen_contains_new_apps() {
+        for app in [
+            "douyin.exe",
+            "哔哩哔哩.exe",
+            "clouddesktop-qml.exe",
+            "jianyingpro.exe",
+            "wps.exe",
+            "wpp.exe",
+            "et.exe",
+            "wpspdf.exe",
+            "powerpnt.exe",
+            "wemeetapp.exe",
+            "zoom.exe",
+            "mstsc.exe",
+            "todesk.exe",
+            "sunloginclient.exe",
+            "obs64.exe",
+        ] {
+            assert!(is_excluded_fullscreen(app), "missing {} in EXCLUDE_FULLSCREEN", app);
+        }
     }
 }

@@ -8,8 +8,6 @@ mod logger;
 mod runtime;
 mod win;
 
-use std::collections::HashSet;
-
 use win::con_out;
 
 const HELP: &str = "\
@@ -166,7 +164,8 @@ fn run_test() {
     let steam = game::scan_steam_exes();
     let manual = game::load_manual_games();
     let exclude = game::load_exclude_list();
-    let mut games: Vec<String> = steam.union(&manual).cloned().collect();
+    let set = game::merge_game_lists(&steam, &manual, &exclude);
+    let mut games: Vec<String> = set.iter().cloned().collect();
     games.sort();
     con_out(&format!(
         "Steam 扫描到 exe 数: {} 手动名单数: {} 额外排除名单: {}",
@@ -176,8 +175,7 @@ fn run_test() {
     ));
     let sample: Vec<String> = games.iter().take(20).map(|g| format!("'{}'", g)).collect();
     con_out(&format!("示例: [{}]", sample.join(", ")));
-    let set: HashSet<String> = steam.union(&manual).cloned().collect();
-    let (in_game, proc, why) = game::detect_game(&set, true, &exclude);
+    let (in_game, proc, why) = game::detect_game(&set, cfg.fullscreen_as_game, &exclude);
     con_out(&format!(
         "当前判定: {} | {} | {}",
         if in_game { "游戏" } else { "非游戏" },
@@ -219,9 +217,10 @@ fn run_dry() {
     let steam = game::scan_steam_exes();
     let manual = game::load_manual_games();
     let exclude = game::load_exclude_list();
-    let games: HashSet<String> = steam.union(&manual).cloned().collect();
+    let games = game::merge_game_lists(&steam, &manual, &exclude);
+    let cfg = config::load_config();
     loop {
-        let (in_game, proc, why) = game::detect_game(&games, true, &exclude);
+        let (in_game, proc, why) = game::detect_game(&games, cfg.fullscreen_as_game, &exclude);
         con_out(&format!(
             "{} {} | {} | {}",
             now_hms(),

@@ -51,6 +51,13 @@ impl Signal {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ManualReq {
+    pub pct: i32,
+    /// true = 托盘滚轮即时调光（0 秒渐变，不做 250ms 回读校验）；false = 面板滑块平滑过渡
+    pub immediate: bool,
+}
+
 pub struct Shared {
     pub ddc: Mutex<DdcState>,
     pub cfg: Mutex<Config>,
@@ -68,7 +75,9 @@ pub struct Shared {
     pub exclude_set: RwLock<std::collections::HashSet<String>>,
     pub scan_running: AtomicBool,
     pub force_apply: AtomicBool,
-    pub manual_slot: Mutex<Option<i32>>,
+    /// 收到显示变化 / 休眠唤醒事件时置位，由监控线程重建 DDC 物理监视器句柄
+    pub ddc_reopen: AtomicBool,
+    pub manual_slot: Mutex<Option<ManualReq>>,
     pub manual_cv: Condvar,
 }
 
@@ -132,6 +141,31 @@ pub fn monitor_loop(shared: Arc<Shared>) {
 
     while !shared.stop.load(Ordering::SeqCst) {
         let cfg = shared.cfg.lock().unwrap().clone();
+        if shared.ddc_reopen.swap(false, Ordering::SeqCst) {
+            let saved_current = if !cfg.auto_enabled {
+                *shared.current.lock().unwrap()
+            } else {
+                None
+            };
+            let (reopened, supported) = {
+                let mut ddc = shared.ddc.lock().unwrap();
+                if shared.stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let ok = ddc.monitor.reopen_if_needed(true);
+                if ok {
+                    if let Some(cur) = saved_current {
+                        let _ = ddc.monitor.set_immediate(cur);
+                    }
+                }
+                (ok, ddc.monitor.supported)
+            };
+            shared.supported.store(supported, Ordering::SeqCst);
+            if reopened && cfg.auto_enabled {
+                shared.force_apply.store(true, Ordering::SeqCst);
+                fail_logged = false;
+            }
+        }
         let (in_game, proc, why) = {
             let set = shared.game_set.read().unwrap();
             let ex = shared.exclude_set.read().unwrap();
@@ -223,18 +257,27 @@ pub fn manual_worker(shared: Arc<Shared>) {
         if shared.stop.load(Ordering::SeqCst) {
             return;
         }
-        let Some(pct) = pct else {
+        let Some(req) = pct else {
             continue;
         };
         let mut ddc = shared.ddc.lock().unwrap();
         if shared.stop.load(Ordering::SeqCst) {
             return;
         }
-        let fade = shared.cfg.lock().unwrap().fade_seconds;
-        if ddc.monitor.transition(pct, fade) {
+        let ok = if req.immediate {
+            ddc.monitor.set_immediate(req.pct)
+        } else {
+            let fade = shared.cfg.lock().unwrap().fade_seconds;
+            ddc.monitor.transition(req.pct, fade)
+        };
+        if ok {
             shared.supported.store(ddc.monitor.supported, Ordering::SeqCst);
-            *shared.current.lock().unwrap() = Some(pct);
-            logger::info(format!("手动 -> 亮度 {}%", pct));
+            *shared.current.lock().unwrap() = Some(req.pct);
+            logger::info(format!(
+                "{} -> 亮度 {}%",
+                if req.immediate { "滚轮" } else { "手动" },
+                req.pct
+            ));
         } else {
             shared.supported.store(ddc.monitor.supported, Ordering::SeqCst);
             logger::warn("手动设置亮度失败");

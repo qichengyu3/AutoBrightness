@@ -37,7 +37,7 @@ impl Default for Config {
             bright_idle: 5,
             fade_seconds: 1.0,
             poll_interval: 2.0,
-            fullscreen_as_game: true,
+            fullscreen_as_game: false,
             auto_enabled: true,
             window_pos: None,
         }
@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(c.bright_idle, 5);
         assert_eq!(c.fade_seconds, 1.0);
         assert_eq!(c.poll_interval, 2.0);
-        assert!(c.fullscreen_as_game);
+        assert!(!c.fullscreen_as_game);
         assert!(c.auto_enabled);
     }
 

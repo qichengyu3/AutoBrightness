@@ -54,6 +54,9 @@ pub fn enumerate_displays() -> Vec<DisplayItem> {
     list
 }
 
+/// 自动重建物理监视器句柄的最小间隔（秒），防止息屏或不支持 DDC 时高频重试
+const REOPEN_THROTTLE_SECS: u64 = 15;
+
 /// 主显示器的物理监视器封装（DDC/CI）
 pub struct DisplayMonitor {
     pub arr: Vec<PHYSICAL_MONITOR>,
@@ -63,6 +66,7 @@ pub struct DisplayMonitor {
     pub device: String,
     pub label: String,
     pub supported: bool,
+    last_reopen_attempt: Option<Instant>,
 }
 
 impl DisplayMonitor {
@@ -76,6 +80,7 @@ impl DisplayMonitor {
             device: String::new(),
             label: "主屏".to_string(),
             supported: false,
+            last_reopen_attempt: None,
         };
         m.open()?;
         Ok(m)
@@ -147,8 +152,34 @@ impl DisplayMonitor {
         None
     }
 
-    /// 立即设置亮度百分比（用缓存的量程，少一次 DDC 读取），全部成功返回 true
-    pub fn set(&mut self, percent: i32) -> bool {
+    /// 按需重建物理监视器句柄（息屏/休眠/热插拔后旧句柄可能失效）。
+    /// `force == false` 时做 15 秒节流；返回是否重建成功。
+    pub fn reopen_if_needed(&mut self, force: bool) -> bool {
+        if !force {
+            if let Some(t) = self.last_reopen_attempt {
+                if t.elapsed() < std::time::Duration::from_secs(REOPEN_THROTTLE_SECS) {
+                    return false;
+                }
+            }
+        }
+        self.last_reopen_attempt = Some(Instant::now());
+        match self.open() {
+            Ok(()) => {
+                crate::logger::info(format!(
+                    "DDC 句柄重建成功: {} {} (supported={})",
+                    self.label, self.device, self.supported
+                ));
+                true
+            }
+            Err(e) => {
+                crate::logger::warn(format!("DDC 句柄重建失败: {}", e));
+                false
+            }
+        }
+    }
+
+    /// 底层写入亮度百分比（用缓存的量程，少一次 DDC 读取），全部成功返回 true
+    fn set_raw(&mut self, percent: i32) -> bool {
         let percent = percent.clamp(0, 100) as u32;
         let mut ok_all = true;
         for i in 0..self.count {
@@ -185,10 +216,34 @@ impl DisplayMonitor {
         ok_all
     }
 
+    /// 立即设置亮度百分比；若写入失败且无法读取当前亮度，自动节流重建句柄后重试一次
+    pub fn set(&mut self, percent: i32) -> bool {
+        if self.set_raw(percent) {
+            return true;
+        }
+        if self.get().is_none() && self.reopen_if_needed(false) {
+            return self.set_raw(percent);
+        }
+        false
+    }
+
+    /// 即时设置亮度（0 秒渐变，不做 250ms 回读阻塞校验），供托盘滚轮快速调光使用
+    pub fn set_immediate(&mut self, target: i32) -> bool {
+        let target = target.clamp(0, 100);
+        let ok = self.set(target);
+        if ok {
+            self.supported = true;
+        }
+        ok
+    }
+
     /// 从当前亮度平滑渐变到 target：时间驱动 + smoothstep 缓入缓出；
     /// 无论是否走渐变，最后都会做一次写入回读校验
     pub fn transition(&mut self, target: i32, fade_seconds: f64) -> bool {
         let target = target.clamp(0, 100);
+        if self.get().is_none() {
+            let _ = self.reopen_if_needed(false);
+        }
         if let Some((cur_val, mn, mx)) = self.get() {
             if fade_seconds > 0.0 && mx > mn {
                 let start_pct = (cur_val - mn) as f64 * 100.0 / (mx - mn) as f64;
@@ -207,7 +262,7 @@ impl DisplayMonitor {
                         let eased = el * el * (3.0 - 2.0 * el);
                         let pct = crate::config::py_round(start_pct + delta * eased) as i32;
                         if Some(pct) != written {
-                            self.set(pct);
+                            self.set_raw(pct);
                             written = Some(pct);
                         }
                         std::thread::sleep(std::time::Duration::from_millis(12));

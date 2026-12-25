@@ -29,6 +29,7 @@ pub const SM_CYSCREEN: i32 = 1;
 pub const SM_CXICON: i32 = 11;
 pub const SM_CXSMICON: i32 = 49;
 pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
+pub const MONITORINFOF_PRIMARY: u32 = 1;
 
 pub const WM_NULL: u32 = 0x0000;
 pub const WM_DESTROY: u32 = 0x0002;
@@ -50,10 +51,15 @@ pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_CAPTURECHANGED: u32 = 0x0215;
 pub const WM_CONTEXTMENU: u32 = 0x007B;
+pub const WM_DISPLAYCHANGE: u32 = 0x007E;
+pub const WM_POWERBROADCAST: u32 = 0x0218;
+pub const PBT_APMRESUMESUSPEND: usize = 0x0007;
+pub const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 pub const WM_APP_TRAY: u32 = 0x8000 + 1;
 pub const WM_DPICHANGED: u32 = 0x02E0;
 pub const WM_EXITSIZEMOVE: u32 = 0x0232;
 
+pub const GWL_STYLE: i32 = -16;
 pub const GWLP_USERDATA: i32 = -21;
 
 pub const SW_HIDE: i32 = 0;
@@ -314,6 +320,8 @@ extern "system" {
     pub fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, flags: u32) -> i32;
     pub fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
     pub fn SetWindowLongPtrW(hwnd: HWND, index: i32, value: isize) -> isize;
+    pub fn GetWindowLongW(hwnd: HWND, index: i32) -> i32;
+    pub fn IsZoomed(hwnd: HWND) -> i32;
     pub fn SetWindowPos(
         hwnd: HWND,
         after: HWND,

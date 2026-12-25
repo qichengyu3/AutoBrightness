@@ -1,6 +1,6 @@
 //! 可爱风原生 Win32 界面（GDI+ 自绘）+ 托盘图标与菜单
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -11,7 +11,7 @@ use crate::config::{self, Config};
 use crate::ddc::{self, DisplayMonitor};
 use crate::game;
 use crate::logger;
-use crate::runtime::{self, DdcState, Shared, Signal};
+use crate::runtime::{self, DdcState, ManualReq, Shared, Signal};
 use crate::win::*;
 
 // ------------------------- GDI+ FFI -------------------------
@@ -942,7 +942,10 @@ impl App {
                 SliderKind::Manual => {
                     let pct = config::py_round(v) as i32;
                     *self.shared.current.lock().unwrap() = Some(pct);
-                    *self.shared.manual_slot.lock().unwrap() = Some(pct);
+                    *self.shared.manual_slot.lock().unwrap() = Some(ManualReq {
+                        pct,
+                        immediate: false,
+                    });
                     self.shared.manual_cv.notify_one();
                 }
                 SliderKind::Idle => self.set_cfg(|c| c.bright_idle = config::py_round(v) as i32),
@@ -1021,9 +1024,10 @@ impl App {
             let s = game::scan_steam_exes();
             let m = game::load_manual_games();
             let ex = game::load_exclude_list();
+            let merged = game::merge_game_lists(&s, &m, &ex);
             {
                 let mut set = shared.game_set.write().unwrap();
-                *set = s.union(&m).cloned().collect();
+                *set = merged;
             }
             {
                 let mut ex_set = shared.exclude_set.write().unwrap();
@@ -1038,6 +1042,7 @@ impl App {
                 n_ex
             ));
             shared.scan_running.store(false, SeqCst);
+            shared.wake.set();
         });
         self.refresh();
         self.invalidate();
@@ -1207,7 +1212,10 @@ impl App {
             *c = Some(nv);
             nv
         };
-        *self.shared.manual_slot.lock().unwrap() = Some(new_val);
+        *self.shared.manual_slot.lock().unwrap() = Some(ManualReq {
+            pct: new_val,
+            immediate: true,
+        });
         self.shared.manual_cv.notify_one();
         self.refresh();
         self.invalidate();
@@ -1421,6 +1429,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             app.on_tray(wp, lp);
             0
         }
+        WM_DISPLAYCHANGE => {
+            logger::info("收到 WM_DISPLAYCHANGE，标记重建 DDC 句柄");
+            app.shared.ddc_reopen.store(true, SeqCst);
+            app.shared.wake.set();
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_POWERBROADCAST => {
+            if wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND {
+                logger::info(format!("收到 WM_POWERBROADCAST (0x{:X})，标记重建 DDC 句柄", wp));
+                app.shared.ddc_reopen.store(true, SeqCst);
+                app.shared.wake.set();
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_DPICHANGED => {
             // 窗口被拖到 DPI 不同的显示器：按新 DPI 更新缩放并重建客户区尺寸，避免画面被裁掉
             let new_dpi = (wp & 0xFFFF) as f32;
@@ -1588,8 +1610,7 @@ pub fn run(minimized: bool) {
     let exclude_list = game::load_exclude_list();
     let n_steam = steam.len();
     let n_manual = manual_games.len();
-    let mut game_set: HashSet<String> = steam;
-    game_set.extend(manual_games);
+    let game_set = game::merge_game_lists(&steam, &manual_games, &exclude_list);
 
     let shared = Arc::new(Shared {
         ddc: Mutex::new(DdcState {
@@ -1609,6 +1630,7 @@ pub fn run(minimized: bool) {
         exclude_set: RwLock::new(exclude_list),
         scan_running: AtomicBool::new(false),
         force_apply: AtomicBool::new(false),
+        ddc_reopen: AtomicBool::new(false),
         manual_slot: Mutex::new(None),
         manual_cv: Condvar::new(),
     });
