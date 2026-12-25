@@ -939,9 +939,9 @@ impl App {
         }
     }
 
-    fn on_release(&mut self) {
+    fn finish_drag(&mut self, release_capture: bool) {
         if let Some(k) = self.drag.take() {
-            if self.hwnd != 0 {
+            if release_capture && self.hwnd != 0 {
                 unsafe {
                     ReleaseCapture();
                 }
@@ -962,7 +962,12 @@ impl App {
                 SliderKind::Fade => self.set_cfg(|c| c.fade_seconds = (v * 10.0).round() / 10.0),
             }
             self.refresh();
+            self.invalidate();
         }
+    }
+
+    fn on_release(&mut self) {
+        self.finish_drag(true);
     }
 
     // ---------- 控件回调 ----------
@@ -1392,18 +1397,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_MOUSEMOVE => {
+            if app.drag.is_some() && (wp & MK_LBUTTON) == 0 {
+                app.finish_drag(true);
+            }
             let (x, y) = lparam_xy(lp, app.scale);
             app.on_motion(x, y);
             0
         }
-        WM_LBUTTONUP => {
+        WM_LBUTTONUP | WM_NCLBUTTONUP => {
             app.on_release();
             0
         }
         WM_CAPTURECHANGED => {
-            if app.drag.take().is_some() {
-                app.invalidate();
-            }
+            app.finish_drag(false);
             0
         }
         WM_SETCURSOR => {
