@@ -170,7 +170,9 @@ pub fn monitor_loop(shared: Arc<Shared>) {
                     (ok, ddc.monitor.supported)
                 };
                 shared.supported.store(supported, Ordering::SeqCst);
-                if reopened && cfg.auto_enabled {
+                // 仅在之前发生过 DDC 失败（如休眠唤醒失联）时才强制重刷目标亮度；
+                // 避免游戏切换分辨率触发 WM_DISPLAYCHANGE 时把用户刚手动调好的亮度顶回默认值
+                if reopened && cfg.auto_enabled && fail_logged {
                     shared.force_apply.store(true, Ordering::SeqCst);
                     fail_logged = false;
                 }

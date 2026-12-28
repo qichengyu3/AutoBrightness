@@ -1420,6 +1420,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             app.finish_drag(false);
             0
         }
+        WM_MOUSEACTIVATE => {
+            // 游戏中在副屏点击面板客户区（拖滑块/点开关）时不抢占前台焦点，避免独占全屏游戏被最小化回桌面
+            if ((lp as u32) & 0xFFFF) == 1 && app.shared.in_game.load(SeqCst) {
+                return MA_NOACTIVATE;
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_SETCURSOR => {
             if ((lp as u32) & 0xFFFF) == 1 && (app.hover || app.drag.is_some()) {
                 SetCursor(app.hand_cursor);
