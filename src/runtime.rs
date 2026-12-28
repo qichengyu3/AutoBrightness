@@ -138,6 +138,7 @@ pub fn monitor_loop(shared: Arc<Shared>) {
     let mut last_target: Option<i32> = None;
     let mut fail_logged = false;
     let mut leave_since: Option<Instant> = None;
+    let mut last_ddc_reopen: Option<Instant> = None;
     // 最近一次「前台不是本软件自身」的判定结果；打开面板/菜单时沿用，
     // 否则面板抢到前台会被判成非游戏，3 秒后亮度掉回平时，关掉面板又弹回去
     let mut last_detect: Option<(bool, Option<String>, &'static str)> = None;
@@ -145,28 +146,34 @@ pub fn monitor_loop(shared: Arc<Shared>) {
     while !shared.stop.load(Ordering::SeqCst) {
         let cfg = shared.cfg.lock().unwrap().clone();
         if shared.ddc_reopen.swap(false, Ordering::SeqCst) {
-            let saved_current = if !cfg.auto_enabled {
-                *shared.current.lock().unwrap()
-            } else {
-                None
-            };
-            let (reopened, supported) = {
-                let mut ddc = shared.ddc.lock().unwrap();
-                if shared.stop.load(Ordering::SeqCst) {
-                    break;
-                }
-                let ok = ddc.monitor.reopen_if_needed(true);
-                if ok {
-                    if let Some(cur) = saved_current {
-                        let _ = ddc.monitor.set_immediate(cur);
+            // 游戏切独占全屏常在 1~2 秒内连续触发多次 WM_DISPLAYCHANGE，3 秒内合并去抖
+            let recently_reopened = last_ddc_reopen
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+            if !recently_reopened {
+                last_ddc_reopen = Some(Instant::now());
+                let saved_current = if !cfg.auto_enabled {
+                    *shared.current.lock().unwrap()
+                } else {
+                    None
+                };
+                let (reopened, supported) = {
+                    let mut ddc = shared.ddc.lock().unwrap();
+                    if shared.stop.load(Ordering::SeqCst) {
+                        break;
                     }
+                    let ok = ddc.monitor.reopen_if_needed(true);
+                    if ok {
+                        if let Some(cur) = saved_current {
+                            let _ = ddc.monitor.set_immediate(cur);
+                        }
+                    }
+                    (ok, ddc.monitor.supported)
+                };
+                shared.supported.store(supported, Ordering::SeqCst);
+                if reopened && cfg.auto_enabled {
+                    shared.force_apply.store(true, Ordering::SeqCst);
+                    fail_logged = false;
                 }
-                (ok, ddc.monitor.supported)
-            };
-            shared.supported.store(supported, Ordering::SeqCst);
-            if reopened && cfg.auto_enabled {
-                shared.force_apply.store(true, Ordering::SeqCst);
-                fail_logged = false;
             }
         }
         let (in_game, proc, why) = {

@@ -75,8 +75,8 @@ pub fn is_fullscreen_excluded(lower_name: &str, extra: &HashSet<String>) -> bool
     is_excluded_fullscreen(lower_name) || extra.contains(lower_name)
 }
 
-/// 按 PID 取进程名（小写 exe 文件名）；拿不到返回 None
-fn process_name_of_pid(pid: u32) -> Option<String> {
+/// 按 PID 取完整可执行文件路径；拿不到返回 None
+fn process_path_of_pid(pid: u32) -> Option<String> {
     unsafe {
         let h = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
         if h == 0 {
@@ -87,33 +87,73 @@ fn process_name_of_pid(pid: u32) -> Option<String> {
         let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut size);
         CloseHandle(h);
         if ok != 0 {
-            let path = String::from_utf16_lossy(&buf[..size as usize]);
-            let name = path
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or("")
-                .to_lowercase();
-            Some(name)
+            Some(String::from_utf16_lossy(&buf[..size as usize]))
         } else {
             None
         }
     }
 }
 
-/// 返回 (进程名小写, hwnd)；拿不到进程名时进程名为 None
-pub fn foreground_process() -> (Option<String>, HWND) {
+/// 按 PID 取进程名（小写 exe 文件名）；拿不到返回 None
+fn process_name_of_pid(pid: u32) -> Option<String> {
+    process_path_of_pid(pid).map(|path| {
+        path.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .to_lowercase()
+    })
+}
+
+/// 判断可执行文件完整路径是否位于 Steam 游戏库 `steamapps/common/<游戏目录>/` 下，
+/// 用于新装 Steam 游戏无需重启或手动点击「重新扫描」即可即时识别。
+pub fn is_steam_game_exe_path(full_path: &str, exclude: &HashSet<String>) -> bool {
+    let norm = full_path.replace('\\', "/").to_lowercase();
+    let Some((_, tail)) = norm.split_once("/steamapps/common/") else {
+        return false;
+    };
+    let segs: Vec<&str> = tail.split('/').filter(|s| !s.is_empty()).collect();
+    // 至少包含 <游戏目录>/<exe>，深度与 collect_exes 保持一致（最多 3 层子目录 + exe）
+    if segs.len() < 2 || segs.len() > 5 {
+        return false;
+    }
+    let game_dir = segs[0];
+    let exe_name = *segs.last().unwrap();
+    if !exe_name.ends_with(".exe") {
+        return false;
+    }
+    if is_steam_non_game_dir(game_dir) || is_junk_exe(exe_name) || exclude.contains(exe_name) {
+        return false;
+    }
+    true
+}
+
+/// 返回 (完整路径, 进程名小写, hwnd)；拿不到路径时路径与进程名为 None
+fn foreground_process_info() -> (Option<String>, Option<String>, HWND) {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd == 0 {
-            return (None, 0);
+            return (None, None, 0);
         }
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
         if pid == 0 {
-            return (None, hwnd);
+            return (None, None, hwnd);
         }
-        (process_name_of_pid(pid), hwnd)
+        let path = process_path_of_pid(pid);
+        let name = path.as_deref().map(|p| {
+            p.rsplit(['\\', '/'])
+                .next()
+                .unwrap_or("")
+                .to_lowercase()
+        });
+        (path, name, hwnd)
     }
+}
+
+/// 返回 (进程名小写, hwnd)；拿不到进程名时进程名为 None
+pub fn foreground_process() -> (Option<String>, HWND) {
+    let (_, name, hwnd) = foreground_process_info();
+    (name, hwnd)
 }
 
 /// 判定窗口矩形是否覆盖目标显示器矩形（支持主屏及多屏负坐标/偏移坐标）
@@ -408,13 +448,19 @@ pub fn detect_game(
     fullscreen_as_game: bool,
     extra_exclude: &HashSet<String>,
 ) -> (bool, Option<String>, &'static str) {
-    let (proc, hwnd) = foreground_process();
+    let (proc_path, proc, hwnd) = foreground_process_info();
     if hwnd == 0 {
         return (false, None, "无前台窗口");
     }
     if let Some(p) = &proc {
         if game_set.contains(p) {
             return (true, proc, "游戏名单");
+        }
+    }
+    // 实时路径兜底：新安装的 Steam 游戏无需手动点「重新扫描」也能直接识别
+    if let Some(path) = &proc_path {
+        if is_steam_game_exe_path(path, extra_exclude) {
+            return (true, proc, "Steam目录");
         }
     }
     // 拿不到进程名（管理员进程等）时，仍保留 hwnd 做全屏兜底
@@ -467,6 +513,42 @@ mod tests {
         assert!(is_excluded_fullscreen("snippingtool.exe"));
         assert!(is_excluded_fullscreen("weixin.exe"));
         assert!(!is_excluded_fullscreen("hades.exe"));
+    }
+
+    #[test]
+    fn steam_game_exe_path_live_detection() {
+        let mut exclude = HashSet::new();
+        exclude.insert("blocked_game.exe".to_string());
+
+        assert!(is_steam_game_exe_path(
+            r"D:\apps\steam\steamapps\common\Cities Skylines II\Cities2.exe",
+            &exclude
+        ));
+        assert!(is_steam_game_exe_path(
+            r"E:/SteamLibrary/steamapps/common/Elden Ring/Game/eldenring.exe",
+            &exclude
+        ));
+        // 垃圾工具进程、非游戏目录、排除名单与非 Steam 路径均不命中
+        assert!(!is_steam_game_exe_path(
+            r"D:\apps\steam\steamapps\common\Cities Skylines II\UnityCrashHandler64.exe",
+            &exclude
+        ));
+        assert!(!is_steam_game_exe_path(
+            r"D:\apps\steam\steamapps\common\Blender\blender.exe",
+            &exclude
+        ));
+        assert!(!is_steam_game_exe_path(
+            r"D:\apps\steam\steamapps\common\OBS Studio\bin\64bit\obs64.exe",
+            &exclude
+        ));
+        assert!(!is_steam_game_exe_path(
+            r"D:\apps\steam\steamapps\common\SomeGame\blocked_game.exe",
+            &exclude
+        ));
+        assert!(!is_steam_game_exe_path(
+            r"C:\Program Files\Douyin\douyin.exe",
+            &exclude
+        ));
     }
 
     #[test]
