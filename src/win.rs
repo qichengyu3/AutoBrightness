@@ -39,8 +39,6 @@ pub const WM_CLOSE: u32 = 0x0010;
 pub const WM_QUERYENDSESSION: u32 = 0x0011;
 pub const WM_ENDSESSION: u32 = 0x0016;
 pub const WM_SETCURSOR: u32 = 0x0020;
-pub const WM_MOUSEACTIVATE: u32 = 0x0021;
-pub const MA_NOACTIVATE: isize = 3;
 pub const WM_GETMINMAXINFO: u32 = 0x0024;
 pub const WM_PAINT: u32 = 0x000F;
 pub const WM_ERASEBKGND: u32 = 0x0014;
@@ -62,7 +60,13 @@ pub const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 pub const WM_APP_TRAY: u32 = 0x8000 + 1;
 pub const WM_APP_SHOW: u32 = 0x8000 + 2;
 pub const WM_DPICHANGED: u32 = 0x02E0;
+pub const WM_HOTKEY: u32 = 0x0312;
 pub const WM_EXITSIZEMOVE: u32 = 0x0232;
+
+pub const MOD_ALT: u32 = 0x0001;
+pub const MOD_CONTROL: u32 = 0x0002;
+pub const VK_UP: u32 = 0x26;
+pub const VK_DOWN: u32 = 0x28;
 
 pub const GWL_STYLE: i32 = -16;
 pub const GWLP_USERDATA: i32 = -21;
@@ -361,6 +365,8 @@ extern "system" {
     pub fn PostMessageW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> i32;
     pub fn SetCapture(hwnd: HWND) -> HWND;
     pub fn ReleaseCapture() -> i32;
+    pub fn RegisterHotKey(hwnd: HWND, id: i32, fs_modifiers: u32, vk: u32) -> i32;
+    pub fn UnregisterHotKey(hwnd: HWND, id: i32) -> i32;
     pub fn SetCursor(cur: HCURSOR) -> HCURSOR;
     pub fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
     pub fn GetDpiForSystem() -> u32;

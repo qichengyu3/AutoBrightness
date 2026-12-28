@@ -8,7 +8,8 @@
 
 | 版本 | 日期 | 说明 |
 |---|---|---|
-| **v1.1.11**（最新） | 2026-12-28 | 游戏中点击面板滑块/开关不抢占前台焦点（`MA_NOACTIVATE`），避免副屏调亮度把全屏游戏踢回桌面；修复 `WM_DISPLAYCHANGE` 重建句柄后覆盖手动亮度的问题。下载：[v1.1.11 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.11) |
+| **v1.2.0**（最新） | 2026-12-28 | 新增全局快捷键 `Ctrl+Alt+↑/↓`（±5%），独占全屏游戏内免切窗实时调光；游戏中调光自动同步保存为默认「游戏亮度」；全面重构配置滑块隔离、可中断自动渐变、智能 `WM_DISPLAYCHANGE`/休眠唤醒 DDC 恢复与失败回滚。下载：[v1.2.0 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.2.0) |
+| v1.1.11 | 2026-12-28 | 修复 `WM_DISPLAYCHANGE` 重建句柄后覆盖手动亮度的问题。下载：[v1.1.11 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.11) |
 | v1.1.10 | 2026-12-28 | 前台进程路径实时识别新装 Steam 游戏（无需重启或手动点「重新扫描」）；3 秒内连续 `WM_DISPLAYCHANGE` 自动去抖合并。下载：[v1.1.10 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.10) |
 | v1.1.9 | 2026-12-25 | 修复手动亮度滑块快速重拉到 0% 后约 1 秒反弹（引入 `manual_gen` 代际号与可中断平滑渐变）；修复滑块松手后移鼠标仍跟随拖动（校验 `MK_LBUTTON` + `WM_NCLBUTTONUP`）；`config.json` 兼容 UTF-8 BOM；补充高并发/防抖/极端坐标压测。下载：[v1.1.9 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.9) |
 | v1.1.8 | 2026-12-25 | 二次启动直接唤起已有窗口（`--minimized` 静默退出）；监听 `TaskbarCreated` 在任务栏/Explorer 重启后自动重建托盘图标。下载：[v1.1.8 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.8) |
@@ -22,13 +23,14 @@
 | v1.1.0 | 2026-12-22 | 熊猫主题界面：软件更名「花花自动亮度宝贝」；窗口背景改用坐姿抱竹熊猫照片（淡粉半透明遮罩 + 上下渐变，文字清晰）；左下角熊猫头像圆贴纸、顶部两枚爪印、右侧小竹子与爱心；「平时」改用 🐼 emoji；卡片半透明白、页脚避让。下载：[v1.1.0 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.1.0) |
 | v1.0.0 | 2026-12-22 | 首个开源版本（Apache-2.0）：Rust 原生单 exe；游戏/平时自动调光 + 渐变 + 回读校验；Steam 扫描 + `games.txt` + `exclude.txt` 自助排除 + 全屏开关；前台切换即时响应；三态托盘图标 + tooltip + 滚轮调亮度；计划任务开机自启；记住窗口位置；高 DPI 适配。下载：[v1.0.0 Release](https://github.com/qichengyu3/AutoBrightness/releases/tag/v1.0.0) |
 
-> 每个版本的详细变更见 [CHANGELOG.md](CHANGELOG.md)；当前源码版本号由 `Cargo.toml` 的 `version` 管理（当前 `1.1.11`，窗口标题栏同步显示）。
+> 每个版本的详细变更见 [CHANGELOG.md](CHANGELOG.md)；当前源码版本号由 `Cargo.toml` 的 `version` 管理（当前 `1.2.0`，窗口标题栏同步显示）。
 
 ## 功能
 
 - 打游戏时把主显示器亮度调到「游戏亮度」，平时调到「平时亮度」，带 smoothstep 平滑渐变
 - **精准游戏判定**：按 `games.txt` 手动名单 > `exclude.txt` 排除名单 > Steam 库扫描（自动跳过 Blender、OBS、Wallpaper Engine 等非游戏工具）的优先级判定；「全屏窗口也算游戏」默认关闭，开启后仅判定主屏真全屏（排除普通最大化窗口，兼容同进程浮层）；退出游戏需连续保持非游戏 3 秒才降回平时亮度（防抖）；本软件自己的面板/托盘菜单在前台时不改变判定
-- 可爱风 420×676 自绘面板：状态、手动亮度、平时/游戏亮度、过渡时长（0~5s）、启用自动切换、开机自启动、全屏也算游戏、重新扫描；滑块支持鼠标捕获，拖出窗口不丢手
+- **全局快捷键与游戏中记忆亮度**：支持 `Ctrl+Alt+↑` / `Ctrl+Alt+↓`（±5%）全局盲调亮度，在独占全屏游戏中不切窗即可实时调光；游戏中通过滑块、托盘滚轮或快捷键调光会自动同步保存为默认「游戏亮度」，下次切回任何游戏都保持该亮度
+- 可爱风 420×676 自绘面板：状态、当前亮度、平时/游戏亮度、过渡时长（0~5s）、启用自动切换、开机自启动、全屏也算游戏、重新扫描；滑块支持鼠标捕获，拖出窗口不丢手
 - **写入校验与唤醒恢复**：显示器写不进亮度（DDC/CI 未开/休眠/转接器不透传）时不再谎报成功，界面提示「该显示器可能不支持 DDC/CI」；支持息屏唤醒、休眠恢复与显示器热插拔后自动重建 DDC 句柄
 - **即时响应**：`SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` 监听前台切换，切到游戏立即调光；退出游戏经 3 秒防抖确认后再切回平时；2 秒轮询保留作兜底
 - **误判自助排除**：`exclude.txt`（一行一个 exe 名，`#` 注释）可排除 Steam 误扫项及全屏软件，点面板「重新扫描」生效；托盘右键「编辑排除名单」可直接打开（不存在时写模板）。内置排除表已含浏览器/播放器/抖音/哔哩哔哩/云桌面/WPS/办公会议/Wallpaper Engine/常见截图与聊天软件等

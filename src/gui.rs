@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::thread;
 
@@ -11,7 +11,7 @@ use crate::config::{self, Config};
 use crate::ddc::{self, DisplayMonitor};
 use crate::game;
 use crate::logger;
-use crate::runtime::{self, DdcState, ManualReq, Shared, Signal};
+use crate::runtime::{self, DdcState, ManualReq, Shared, Signal, REOPEN_DISPLAY, REOPEN_NONE, REOPEN_POWER};
 use crate::win::*;
 
 // ------------------------- GDI+ FFI -------------------------
@@ -468,6 +468,10 @@ impl<'a> Drop for Canvas<'a> {
     }
 }
 
+// 全局快捷键 ID：在独占全屏游戏中不切窗即可 ±5% 调光
+const HOTKEY_BRIGHT_UP: i32 = 1;
+const HOTKEY_BRIGHT_DOWN: i32 = 2;
+
 // ------------------------- 滑块 / 标签 -------------------------
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SliderKind {
@@ -475,6 +479,21 @@ enum SliderKind {
     Idle,
     Game,
     Fade,
+}
+
+/// 调整配置滑块后是否需要立刻触发 `force_apply`：
+/// 仅当调整的正是当前所处状态对应的亮度档位时立即生效，避免改平时/过渡时长时串扰游戏亮度或击穿 3 秒防抖。
+fn should_apply_slider_edit(kind: SliderKind, in_game: bool) -> bool {
+    match kind {
+        SliderKind::Idle => !in_game,
+        SliderKind::Game => in_game,
+        SliderKind::Fade | SliderKind::Manual => false,
+    }
+}
+
+/// 游戏中（且开启自动切换）通过手动滑块/滚轮/快捷键调光时，是否自动同步保存为新的「游戏亮度」
+fn should_sync_manual_to_game_cfg(auto_enabled: bool, in_game: bool) -> bool {
+    auto_enabled && in_game
 }
 
 struct Slider {
@@ -828,8 +847,8 @@ impl App {
 
         // 手动亮度卡片
         cv.text("☀️", 36.0, 227.0, Align::Left, true, 11.0, false, BLACK);
-        cv.text("手动亮度", 62.0, 227.0, Align::Left, false, 10.0, true, TEXT);
-        cv.text("点哪跳哪 · 松手生效", 390.0, 228.0, Align::Right, false, 8.0, false, FAINT);
+        cv.text("当前亮度", 62.0, 227.0, Align::Left, false, 10.0, true, TEXT);
+        cv.text("游戏中自动记住 · Ctrl+Alt+↑↓", 390.0, 228.0, Align::Right, false, 8.0, false, FAINT);
         draw_slider(cv, &self.manual);
 
         // 自动规则卡片
@@ -954,6 +973,7 @@ impl App {
             match k {
                 SliderKind::Manual => {
                     let pct = config::py_round(v) as i32;
+                    self.sync_game_brightness_if_in_game(pct);
                     let gen = self.shared.manual_gen.fetch_add(1, SeqCst) + 1;
                     *self.shared.current.lock().unwrap() = Some(pct);
                     *self.shared.manual_slot.lock().unwrap() = Some(ManualReq {
@@ -963,9 +983,17 @@ impl App {
                     });
                     self.shared.manual_cv.notify_one();
                 }
-                SliderKind::Idle => self.set_cfg(|c| c.bright_idle = config::py_round(v) as i32),
-                SliderKind::Game => self.set_cfg(|c| c.bright_game = config::py_round(v) as i32),
-                SliderKind::Fade => self.set_cfg(|c| c.fade_seconds = (v * 10.0).round() / 10.0),
+                SliderKind::Idle => {
+                    let apply_now = should_apply_slider_edit(SliderKind::Idle, self.shared.in_game.load(SeqCst));
+                    self.set_cfg(|c| c.bright_idle = config::py_round(v) as i32, apply_now);
+                }
+                SliderKind::Game => {
+                    let apply_now = should_apply_slider_edit(SliderKind::Game, self.shared.in_game.load(SeqCst));
+                    self.set_cfg(|c| c.bright_game = config::py_round(v) as i32, apply_now);
+                }
+                SliderKind::Fade => {
+                    self.set_cfg(|c| c.fade_seconds = (v * 10.0).round() / 10.0, false);
+                }
             }
             self.refresh();
             self.invalidate();
@@ -977,14 +1005,36 @@ impl App {
     }
 
     // ---------- 控件回调 ----------
-    fn set_cfg(&mut self, f: impl FnOnce(&mut Config)) {
+    /// 游戏中（自动切换开启时）通过顶部滑块、托盘滚轮或全局快捷键调亮度，
+    /// 同步更新并保存为新的「游戏亮度」，下次切回或进入任何游戏都保持这个亮度。
+    fn sync_game_brightness_if_in_game(&mut self, pct: i32) {
+        let in_game = self.shared.in_game.load(SeqCst);
+        let updated = {
+            let mut c = self.shared.cfg.lock().unwrap();
+            if should_sync_manual_to_game_cfg(c.auto_enabled, in_game) && c.bright_game != pct {
+                c.bright_game = pct;
+                config::save_config(&c);
+                true
+            } else {
+                false
+            }
+        };
+        if updated {
+            self.game_s.set_value(pct as f64);
+            logger::info(format!("游戏中调光同步保存为默认游戏亮度: {}%", pct));
+        }
+    }
+
+    fn set_cfg(&mut self, f: impl FnOnce(&mut Config), apply_now: bool) {
         {
             let mut c = self.shared.cfg.lock().unwrap();
             f(&mut c);
             config::save_config(&c);
         }
-        self.shared.force_apply.store(true, SeqCst);
-        self.shared.wake.set();
+        if apply_now {
+            self.shared.force_apply.store(true, SeqCst);
+            self.shared.wake.set();
+        }
     }
 
     fn toggle_auto(&mut self) {
@@ -1133,7 +1183,7 @@ impl App {
         // 点 X：隐藏到右下角托盘继续后台运行；托盘不可用时才真正退出
         self.save_window_pos();
         if !self.tray_ok {
-            self.quit_app();
+            self.quit_app(false);
             return;
         }
         unsafe {
@@ -1146,7 +1196,7 @@ impl App {
         }
     }
 
-    fn quit_app(&mut self) {
+    fn quit_app(&mut self, fast_shutdown: bool) {
         if self.quit_done {
             return;
         }
@@ -1155,6 +1205,12 @@ impl App {
         self.shared.stop.store(true, SeqCst);
         self.shared.wake.set();
         self.shared.manual_cv.notify_all();
+        if self.hwnd != 0 {
+            unsafe {
+                UnregisterHotKey(self.hwnd, HOTKEY_BRIGHT_UP);
+                UnregisterHotKey(self.hwnd, HOTKEY_BRIGHT_DOWN);
+            }
+        }
         if self.tray_added {
             self.tray_delete();
         }
@@ -1162,7 +1218,11 @@ impl App {
             let mut ddc = self.shared.ddc.lock().unwrap();
             let pct0 = ddc.initial;
             if let Some(p) = pct0 {
-                ddc.monitor.transition(p, 0.4);
+                if fast_shutdown {
+                    let _ = ddc.monitor.set_immediate(p);
+                } else {
+                    ddc.monitor.transition(p, 0.4);
+                }
             }
             ddc.monitor.close();
         }
@@ -1235,6 +1295,7 @@ impl App {
             *c = Some(nv);
             nv
         };
+        self.sync_game_brightness_if_in_game(new_val);
         let gen = self.shared.manual_gen.fetch_add(1, SeqCst) + 1;
         *self.shared.manual_slot.lock().unwrap() = Some(ManualReq {
             pct: new_val,
@@ -1310,7 +1371,7 @@ impl App {
             DestroyMenu(menu);
             match cmd {
                 1 => self.show_window(),
-                2 => self.quit_app(),
+                2 => self.quit_app(false),
                 3 => self.edit_exclude(),
                 _ => {}
             }
@@ -1420,13 +1481,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             app.finish_drag(false);
             0
         }
-        WM_MOUSEACTIVATE => {
-            // 游戏中在副屏点击面板客户区（拖滑块/点开关）时不抢占前台焦点，避免独占全屏游戏被最小化回桌面
-            if ((lp as u32) & 0xFFFF) == 1 && app.shared.in_game.load(SeqCst) {
-                return MA_NOACTIVATE;
-            }
-            DefWindowProcW(hwnd, msg, wp, lp)
-        }
         WM_SETCURSOR => {
             if ((lp as u32) & 0xFFFF) == 1 && (app.hover || app.drag.is_some()) {
                 SetCursor(app.hand_cursor);
@@ -1449,7 +1503,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_QUERYENDSESSION => 1,
         WM_ENDSESSION => {
             if wp != 0 {
-                app.quit_app();
+                app.quit_app(true);
+            }
+            0
+        }
+        WM_HOTKEY => {
+            match wp as i32 {
+                HOTKEY_BRIGHT_UP => app.wheel_adjust(1),
+                HOTKEY_BRIGHT_DOWN => app.wheel_adjust(-1),
+                _ => {}
             }
             0
         }
@@ -1467,15 +1529,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_DISPLAYCHANGE => {
-            logger::info("收到 WM_DISPLAYCHANGE，标记重建 DDC 句柄");
-            app.shared.ddc_reopen.store(true, SeqCst);
+            // 仅在当前无更高优先级的电源唤醒标记时标记显示检查
+            let _ = app.shared.ddc_reopen.compare_exchange(
+                REOPEN_NONE,
+                REOPEN_DISPLAY,
+                SeqCst,
+                SeqCst,
+            );
             app.shared.wake.set();
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_POWERBROADCAST => {
             if wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND {
-                logger::info(format!("收到 WM_POWERBROADCAST (0x{:X})，标记重建 DDC 句柄", wp));
-                app.shared.ddc_reopen.store(true, SeqCst);
+                logger::info(format!("收到 WM_POWERBROADCAST (0x{:X})，标记唤醒重建 DDC 句柄", wp));
+                app.shared.ddc_reopen.store(REOPEN_POWER, SeqCst);
                 app.shared.wake.set();
             }
             DefWindowProcW(hwnd, msg, wp, lp)
@@ -1516,6 +1583,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         _ if app.taskbar_created_msg != 0 && msg == app.taskbar_created_msg => {
             if app.tray_enabled {
                 app.tray_add();
+    // 注册全局快捷键 Ctrl+Alt+↑/↓：在独占全屏游戏中不切窗口、不抢焦点即可实时 ±5% 调光
+    unsafe {
+        let up_ok = RegisterHotKey(hwnd, HOTKEY_BRIGHT_UP, MOD_CONTROL | MOD_ALT, VK_UP) != 0;
+        let down_ok = RegisterHotKey(hwnd, HOTKEY_BRIGHT_DOWN, MOD_CONTROL | MOD_ALT, VK_DOWN) != 0;
+        if up_ok && down_ok {
+            logger::info("全局快捷键已注册：Ctrl+Alt+↑ / Ctrl+Alt+↓ (±5%)");
+        } else {
+            logger::warn(format!(
+                "全局快捷键部分或全部注册失败（可能被其他软件占用）：up={}, down={}",
+                up_ok, down_ok
+            ));
+        }
+    }
                 if app.tray_ok {
                     logger::info("检测到任务栏重启，已重建托盘图标");
                 }
@@ -1695,7 +1775,7 @@ pub fn run(minimized: bool) {
         exclude_set: RwLock::new(exclude_list),
         scan_running: AtomicBool::new(false),
         force_apply: AtomicBool::new(false),
-        ddc_reopen: AtomicBool::new(false),
+        ddc_reopen: AtomicU8::new(REOPEN_NONE),
         manual_slot: Mutex::new(None),
         manual_gen: AtomicU64::new(0),
         manual_cv: Condvar::new(),
@@ -1867,6 +1947,19 @@ pub fn run(minimized: bool) {
         apply_client_size(hwnd, 0, 0, false, ow, oh, cw, ch);
     }
     app.tray_add();
+    // 注册全局快捷键 Ctrl+Alt+↑/↓：在独占全屏游戏中不切窗口、不抢焦点即可实时 ±5% 调光
+    unsafe {
+        let up_ok = RegisterHotKey(hwnd, HOTKEY_BRIGHT_UP, MOD_CONTROL | MOD_ALT, VK_UP) != 0;
+        let down_ok = RegisterHotKey(hwnd, HOTKEY_BRIGHT_DOWN, MOD_CONTROL | MOD_ALT, VK_DOWN) != 0;
+        if up_ok && down_ok {
+            logger::info("全局快捷键已注册：Ctrl+Alt+↑ / Ctrl+Alt+↓ (±5%)");
+        } else {
+            logger::warn(format!(
+                "全局快捷键部分或全部注册失败（可能被其他软件占用）：up={}, down={}",
+                up_ok, down_ok
+            ));
+        }
+    }
 
     {
         let sh = shared.clone();
@@ -2009,5 +2102,24 @@ mod tests {
             let (w, h) = client_size_for_dpi(dpi);
             assert!(w >= 420 && h >= 676);
         }
+    }
+
+    #[test]
+    fn slider_edit_and_game_sync_rules() {
+        // 平时状态下仅改 Idle 立即生效，改 Game/Fade 不串扰当前亮度
+        assert!(should_apply_slider_edit(SliderKind::Idle, false));
+        assert!(!should_apply_slider_edit(SliderKind::Game, false));
+        assert!(!should_apply_slider_edit(SliderKind::Fade, false));
+
+        // 游戏状态下仅改 Game 立即生效，改 Idle/Fade 不串扰游戏亮度
+        assert!(!should_apply_slider_edit(SliderKind::Idle, true));
+        assert!(should_apply_slider_edit(SliderKind::Game, true));
+        assert!(!should_apply_slider_edit(SliderKind::Fade, true));
+
+        // 自动切换开启且处于游戏中时，手动/滚轮/快捷键调光自动同步保存为默认游戏亮度
+        assert!(should_sync_manual_to_game_cfg(true, true));
+        assert!(!should_sync_manual_to_game_cfg(true, false));
+        assert!(!should_sync_manual_to_game_cfg(false, true));
+        assert!(!should_sync_manual_to_game_cfg(false, false));
     }
 }

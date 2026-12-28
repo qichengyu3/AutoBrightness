@@ -1,5 +1,5 @@
 //! 跨线程共享状态、监控线程与手动亮度工作线程（单屏版：只控制主显示器）
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,11 @@ pub struct ManualReq {
     pub gen: u64,
 }
 
+/// `ddc_reopen` 触发原因：0=无，1=显示模式变更（先健康检查），2=休眠/睡眠唤醒（先稳定缓冲再重建）
+pub const REOPEN_NONE: u8 = 0;
+pub const REOPEN_DISPLAY: u8 = 1;
+pub const REOPEN_POWER: u8 = 2;
+
 pub struct Shared {
     pub ddc: Mutex<DdcState>,
     pub cfg: Mutex<Config>,
@@ -77,8 +82,8 @@ pub struct Shared {
     pub exclude_set: RwLock<std::collections::HashSet<String>>,
     pub scan_running: AtomicBool,
     pub force_apply: AtomicBool,
-    /// 收到显示变化 / 休眠唤醒事件时置位，由监控线程重建 DDC 物理监视器句柄
-    pub ddc_reopen: AtomicBool,
+    /// 收到显示变化 / 休眠唤醒事件时置位，由监控线程按需重建 DDC 物理监视器句柄
+    pub ddc_reopen: AtomicU8,
     pub manual_slot: Mutex<Option<ManualReq>>,
     pub manual_gen: AtomicU64,
     pub manual_cv: Condvar,
@@ -145,12 +150,24 @@ pub fn monitor_loop(shared: Arc<Shared>) {
 
     while !shared.stop.load(Ordering::SeqCst) {
         let cfg = shared.cfg.lock().unwrap().clone();
-        if shared.ddc_reopen.swap(false, Ordering::SeqCst) {
+        let reopen_kind = shared.ddc_reopen.swap(REOPEN_NONE, Ordering::SeqCst);
+        if reopen_kind != REOPEN_NONE {
+            // 休眠/睡眠刚唤醒时显示器 DDC/CI I2C 总线常需 1~2 秒初始化，先可中断缓冲 1.5s
+            if reopen_kind == REOPEN_POWER {
+                for _ in 0..15 {
+                    if shared.stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if shared.stop.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
             // 游戏切独占全屏常在 1~2 秒内连续触发多次 WM_DISPLAYCHANGE，3 秒内合并去抖
-            let recently_reopened = last_ddc_reopen
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+            let recently_reopened = reopen_kind == REOPEN_DISPLAY
+                && last_ddc_reopen.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
             if !recently_reopened {
-                last_ddc_reopen = Some(Instant::now());
                 let saved_current = if !cfg.auto_enabled {
                     *shared.current.lock().unwrap()
                 } else {
@@ -161,18 +178,23 @@ pub fn monitor_loop(shared: Arc<Shared>) {
                     if shared.stop.load(Ordering::SeqCst) {
                         break;
                     }
-                    let ok = ddc.monitor.reopen_if_needed(true);
-                    if ok {
-                        if let Some(cur) = saved_current {
-                            let _ = ddc.monitor.set_immediate(cur);
+                    // 普通 WM_DISPLAYCHANGE：若句柄健康且主屏未变，无需无谓销毁重建与刷屏日志
+                    if reopen_kind == REOPEN_DISPLAY && ddc.monitor.is_healthy_on_primary() {
+                        (false, ddc.monitor.supported)
+                    } else {
+                        last_ddc_reopen = Some(Instant::now());
+                        let ok = ddc.monitor.reopen_if_needed(true);
+                        if ok {
+                            if let Some(cur) = saved_current {
+                                let _ = ddc.monitor.set_immediate(cur);
+                            }
                         }
+                        (ok, ddc.monitor.supported)
                     }
-                    (ok, ddc.monitor.supported)
                 };
                 shared.supported.store(supported, Ordering::SeqCst);
-                // 仅在之前发生过 DDC 失败（如休眠唤醒失联）时才强制重刷目标亮度；
-                // 避免游戏切换分辨率触发 WM_DISPLAYCHANGE 时把用户刚手动调好的亮度顶回默认值
-                if reopened && cfg.auto_enabled && fail_logged {
+                // 仅在电源唤醒或之前发生过 DDC 失败时才重刷目标亮度，绝不覆盖用户刚调好的手动亮度
+                if reopened && cfg.auto_enabled && (reopen_kind == REOPEN_POWER || fail_logged) {
                     shared.force_apply.store(true, Ordering::SeqCst);
                     fail_logged = false;
                 }
@@ -209,17 +231,35 @@ pub fn monitor_loop(shared: Arc<Shared>) {
             }
             let leave_for = leave_since.map(|t| t.elapsed());
             if should_apply(in_game, last_state, target, last_target, force, leave_for) {
-                // 仅在读写 DDC 时持有 shared.ddc 锁，避免在 detect_game 期间阻塞手动调光或产生锁顺序风险
-                let (ok, supported) = {
+                let start_gen = shared.manual_gen.load(Ordering::SeqCst);
+                // 仅在读写 DDC 时持有 shared.ddc 锁；渐变期间响应 stop 或用户手动接管（manual_gen 变化）
+                let (ok, supported, preempted) = {
                     let mut ddc = shared.ddc.lock().unwrap();
                     if shared.stop.load(Ordering::SeqCst) {
                         break;
                     }
-                    let ok = ddc.monitor.transition(target, cfg.fade_seconds);
-                    (ok, ddc.monitor.supported)
+                    if shared.manual_gen.load(Ordering::SeqCst) != start_gen {
+                        (false, ddc.monitor.supported, true)
+                    } else {
+                        let ok = ddc.monitor.transition_cancellable(target, cfg.fade_seconds, || {
+                            shared.stop.load(Ordering::SeqCst)
+                                || shared.manual_gen.load(Ordering::SeqCst) != start_gen
+                        });
+                        let preempted = shared.manual_gen.load(Ordering::SeqCst) != start_gen;
+                        (ok, ddc.monitor.supported, preempted)
+                    }
                 };
+                if shared.stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 shared.supported.store(supported, Ordering::SeqCst);
-                if ok {
+                if preempted {
+                    // 用户在自动渐变期间手动拉了滑块/按了热键：接受用户接管，同步状态但不覆写 shared.current
+                    last_state = Some(in_game);
+                    last_target = Some(target);
+                    leave_since = None;
+                    shared.force_apply.store(false, Ordering::SeqCst);
+                } else if ok {
                     last_state = Some(in_game);
                     last_target = Some(target);
                     leave_since = None;
@@ -305,6 +345,10 @@ pub fn manual_worker(shared: Arc<Shared>) {
             ));
         } else {
             shared.supported.store(ddc.monitor.supported, Ordering::SeqCst);
+            // 写入失败时将 UI 显示的当前亮度回滚为显示器真实读回值，避免乐观更新漂移
+            if let Some(real_pct) = ddc.monitor.percent() {
+                *shared.current.lock().unwrap() = Some(real_pct);
+            }
             logger::warn("手动设置亮度失败");
         }
     }

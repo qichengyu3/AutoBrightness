@@ -152,6 +152,27 @@ impl DisplayMonitor {
         None
     }
 
+    /// 返回当前系统主显示器的设备名（如 `\\.\DISPLAY1`），用于判断 WM_DISPLAYCHANGE 是否切换了主屏
+    pub fn current_primary_device() -> Option<String> {
+        let displays = enumerate_displays();
+        displays
+            .iter()
+            .find(|d| d.primary)
+            .or_else(|| displays.first())
+            .map(|d| d.device.clone())
+    }
+
+    /// 探测当前句柄是否健康且仍指向当前系统主屏（避免独占全屏切分辨率时无谓销毁重建健康句柄）
+    pub fn is_healthy_on_primary(&self) -> bool {
+        if self.count == 0 || self.get().is_none() {
+            return false;
+        }
+        match Self::current_primary_device() {
+            Some(dev) => dev == self.device,
+            None => false,
+        }
+    }
+
     /// 按需重建物理监视器句柄（息屏/休眠/热插拔后旧句柄可能失效）。
     /// `force == false` 时做 15 秒节流；返回是否重建成功。
     pub fn reopen_if_needed(&mut self, force: bool) -> bool {
@@ -162,9 +183,12 @@ impl DisplayMonitor {
                 }
             }
         }
-        self.last_reopen_attempt = Some(Instant::now());
+        if !force {
+            self.last_reopen_attempt = Some(Instant::now());
+        }
         match self.open() {
             Ok(()) => {
+                self.last_reopen_attempt = Some(Instant::now());
                 crate::logger::info(format!(
                     "DDC 句柄重建成功: {} {} (supported={})",
                     self.label, self.device, self.supported
@@ -172,6 +196,7 @@ impl DisplayMonitor {
                 true
             }
             Err(e) => {
+                // 强制重建失败（如休眠刚醒 I2C 未就绪）时不刷新节流时间，避免堵死后续重试
                 crate::logger::warn(format!("DDC 句柄重建失败: {}", e));
                 false
             }
@@ -227,14 +252,10 @@ impl DisplayMonitor {
         false
     }
 
-    /// 即时设置亮度（0 秒渐变，不做 250ms 回读阻塞校验），供托盘滚轮快速调光使用
+    /// 即时设置亮度（0 秒渐变，不做 250ms 回读阻塞校验），供托盘滚轮与全局快捷键快速调光使用
     pub fn set_immediate(&mut self, target: i32) -> bool {
         let target = target.clamp(0, 100);
-        let ok = self.set(target);
-        if ok {
-            self.supported = true;
-        }
-        ok
+        self.set(target)
     }
 
     /// 从当前亮度平滑渐变到 target：时间驱动 + smoothstep 缓入缓出；
